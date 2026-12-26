@@ -59,7 +59,7 @@ function welcome(msg) {
   const setup = !CLIENT_ID || /REPLACE/.test(CLIENT_ID);
   app.innerHTML = '<div class="welcome"><h1>Closet</h1><p>Your clothes as clean cutouts, sorted automatically. Style outfits, and keep pieces you’re considering separate from what you own.</p>' +
     (msg ? '<div class="banner" style="margin:16px 0 0">' + esc(msg) + '</div>' : '') +
-    '<button class="btn dark" id="signin" ' + (setup ? 'disabled' : '') + '>Sign in with Google</button>' +
+    '<button class="btn dark" id="signin" ' + (setup ? 'disabled' : '') + '>' + (auth.hasHint() ? 'Continue as ' + esc(auth.hint()) : 'Sign in with Google') + '</button>' +
     (setup ? '<small>Setup not finished: the sign-in client ID is missing.</small>' : '') +
     '<small>Private to you. The app stores photos in its own folder in your Google Drive (“' + (MODE === 'test' ? 'Closet (app) TEST' : 'Closet (app)') + '”) and can only see files it created there — never the rest of your Drive. Photos are analyzed on this device; nothing is sent to other services.</small>' +
     (MODE === 'prod' ? '' : '<small>Mode: ' + esc(MODE) + '</small>') + '</div>';
@@ -78,16 +78,18 @@ async function boot() {
     S.drive = createDrive({ fetch: mock.fetch, getToken: async () => 'mock-token', sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 50))) });
     S.email = 'device-only demo';
   } else {
-    if (authResult && !authResult.ok) {
-      if (authResult.silent && /interaction_required|login_required|consent_required|account_selection_required/.test(authResult.error)) return auth.start({ silent: false });
-      if (authResult.error === 'scope_too_broad') return welcome('Google granted more access than this app allows, so it was not used. Please try again.');
-      if (authResult.error !== 'no_pending_sign_in') return welcome('Sign-in did not finish (' + authResult.error + '). Please try again.');
-    }
-    if (!auth.token()) {
-      if (auth.hasHint() && !sessionStorage.getItem('closet.autoSilent')) { sessionStorage.setItem('closet.autoSilent', '1'); return auth.start({ silent: true }); }
+    // Stay signed in: reuse a saved token; otherwise one silent renewal on a remembered device (see core/auth.js).
+    const next = auth.bootDecision(authResult);
+    if (next === 'silent') return auth.start({ silent: true });
+    if (next !== 'signed_in') {
+      if (next === 'welcome_expired') return welcome('Google needs you to confirm your sign-in on this device. Tap Continue.');
+      if (authResult && !authResult.ok) {
+        if (authResult.error === 'scope_too_broad') return welcome('Google granted more access than this app allows, so it was not used. Please try again.');
+        if (authResult.error === 'access_denied') return welcome('Sign-in was cancelled.');
+        if (!/^(no_pending_sign_in|pending_expired)$/.test(authResult.error) && !(authResult.silent && /^(interaction_required|login_required|consent_required|account_selection_required)$/.test(authResult.error))) return welcome('Sign-in did not finish (' + authResult.error + '). Please try again.');
+      }
       return welcome();
     }
-    sessionStorage.removeItem('closet.autoSilent');
     S.drive = createDrive({ fetch: (u, i) => fetch(u, i), getToken: async () => auth.token() });
   }
   app.innerHTML = '<div class="welcome"><h1>Closet</h1><p>Opening your closet…</p></div>';

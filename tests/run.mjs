@@ -11,7 +11,7 @@ import { createStore } from '../js/core/store.js';
 import { createImportQueue } from '../js/core/import-queue.js';
 import { memoryKV } from '../js/core/idb.js';
 import * as G from '../js/core/geom.js';
-import { parseAuthFragment, buildAuthUrl, redirectUriFor, SCOPE } from '../js/core/auth.js';
+import { parseAuthFragment, buildAuthUrl, redirectUriFor, SCOPE, createAuth, decideBoot, TOKEN_KEY, PENDING_KEY, RETURN_KEY, HINT_KEY } from '../js/core/auth.js';
 
 let pass = 0, failN = 0; const tests = [];
 const test = (name, fn) => tests.push([name, fn]);
@@ -250,6 +250,104 @@ test('removal moves files to Removed folder (no delete endpoint exists)', async 
   await store.apply((c) => C.markRemoved(c, it.id, NOW));
   assert.ok(r.mock.files.get(it.files.original.id).parents.includes(layout.removed)); assert.equal(r.mock.files.size > 0, true);
   assert.ok(!r.mock.log.some((l) => l.startsWith('DELETE')));
+});
+
+
+// ---------------- stay signed in ----------------
+const memStorage = (init = {}) => { const m = new Map(Object.entries(init)); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, String(v)); }, removeItem: (k) => { m.delete(k); }, _m: m }; };
+const fakeLoc = (search = '?test=1') => ({ origin: 'https://bradthedentist.github.io', pathname: '/closet/', search, hash: '', assigned: null, assign(u) { this.assigned = u; } });
+const frag = (state, extra = 'access_token=tok&token_type=Bearer&expires_in=3599&scope=' + encodeURIComponent(SCOPE)) => '#state=' + state + '&' + extra;
+function device({ local = memStorage(), session = memStorage(), t = 1_000_000 } = {}) {
+  const clock = { t }; const loc = fakeLoc();
+  const mk = () => createAuth({ clientId: 'cid', hd: 'x.com', storage: session, local, location: loc, now: () => clock.t });
+  return { local, session, clock, loc, mk };
+}
+function signIn(d, { silent = false } = {}) {
+  const a = d.mk(); a.start({ silent });
+  const state = JSON.parse(d.local.getItem(PENDING_KEY)).state;
+  d.local.setItem(RETURN_KEY, frag(state));
+  const b = d.mk(); const r = b.consume(); return { b, r, url: new URL(d.loc.assigned) };
+}
+
+test('stay signed in: token kept in localStorage, survives closing the app (new sessionStorage)', () => {
+  const d = device(); const { b, r } = signIn(d);
+  assert.equal(r.ok, true); assert.equal(b.token(), 'tok');
+  assert.ok(d.local.getItem(TOKEN_KEY)); assert.equal(d.session.getItem(TOKEN_KEY), null);
+  b.rememberHint('romy@example.com');
+  const reopened = d.mk.call(null); const fresh = createAuth({ clientId: 'cid', storage: memStorage(), local: d.local, location: fakeLoc(), now: () => d.clock.t + 5 * 60e3 });
+  assert.equal(fresh.token(), 'tok'); assert.equal(fresh.bootDecision(null), 'signed_in');
+  d.clock.t += 60 * 60e3; assert.equal(fresh.token(), null); // ~1 h later it is gone
+});
+
+test('stay signed in: old sessionStorage token from v1.0.1 is migrated', () => {
+  const session = memStorage({ [TOKEN_KEY]: JSON.stringify({ token: 'old', expiresAt: 2_000_000 }) });
+  const local = memStorage();
+  const a = createAuth({ clientId: 'cid', storage: session, local, location: fakeLoc(), now: () => 1_000_000 });
+  assert.equal(a.token(), 'old'); assert.ok(local.getItem(TOKEN_KEY)); assert.equal(session.getItem(TOKEN_KEY), null);
+});
+
+test('stay signed in: remembered device with expired token does one silent renewal with login_hint, no chooser', () => {
+  const d = device({ local: memStorage({ [HINT_KEY]: 'romy@example.com' }) });
+  const a = d.mk(); assert.equal(a.bootDecision(null), 'silent');
+  a.start({ silent: true });
+  const u = new URL(d.loc.assigned);
+  assert.equal(u.searchParams.get('prompt'), 'none'); assert.equal(u.searchParams.get('login_hint'), 'romy@example.com');
+  assert.equal(u.searchParams.get('scope'), SCOPE); assert.equal(u.searchParams.get('response_type'), 'token');
+  // silent attempt that never returns: reopening within 10 min shows the sign-in screen instead of looping
+  assert.equal(d.mk().bootDecision(null), 'welcome');
+  d.clock.t += 11 * 60e3; assert.equal(d.mk().bootDecision(null), 'silent');
+});
+
+test('stay signed in: silent refusal shows sign-in screen; Continue uses hint and never forces select_account', () => {
+  const d = device({ local: memStorage({ [HINT_KEY]: 'romy@example.com' }) });
+  const a = d.mk(); a.start({ silent: true });
+  const state = JSON.parse(d.local.getItem(PENDING_KEY)).state;
+  d.local.setItem(RETURN_KEY, frag(state, 'error=login_required'));
+  const b = d.mk(); const r = b.consume();
+  assert.equal(r.ok, false); assert.equal(r.silent, true);
+  assert.equal(b.bootDecision(r), 'welcome_expired');
+  b.start({ silent: false });
+  const u = new URL(d.loc.assigned);
+  assert.equal(u.searchParams.get('prompt'), null); assert.equal(u.searchParams.get('login_hint'), 'romy@example.com');
+});
+
+test('stay signed in: new device asks normally; sign out forgets token + email and stops silent renewal', () => {
+  const d = device(); const a = d.mk(); assert.equal(a.bootDecision(null), 'welcome');
+  a.start({ silent: false }); assert.equal(new URL(d.loc.assigned).searchParams.get('prompt'), 'select_account');
+  const e = device(); const { b } = signIn(e); b.rememberHint('romy@example.com');
+  b.signOut();
+  assert.equal(e.local.getItem(TOKEN_KEY), null); assert.equal(b.hasHint(), false);
+  assert.equal(e.mk().bootDecision(null), 'welcome');
+});
+
+test('stay signed in: round trip still completes if sessionStorage is dropped; stale or stray returns ignored', () => {
+  const d = device(); const a = d.mk(); a.start({ silent: false });
+  const state = JSON.parse(d.local.getItem(PENDING_KEY)).state;
+  d.local.setItem(RETURN_KEY, frag(state));
+  const b = createAuth({ clientId: 'cid', storage: memStorage(), local: d.local, location: fakeLoc(), now: () => d.clock.t });
+  assert.equal(b.consume().ok, true);
+  // stray fragment with no pending sign-in
+  d.local.setItem(RETURN_KEY, frag('zzz'));
+  const c = d.mk(); const r = c.consume(); assert.equal(r.error, 'no_pending_sign_in'); assert.equal(c.bootDecision(r), 'signed_in');
+  // old pending (>15 min) is refused
+  const f = device(); f.mk().start({ silent: false });
+  const st2 = JSON.parse(f.local.getItem(PENDING_KEY)).state; f.local.setItem(RETURN_KEY, frag(st2)); f.clock.t += 16 * 60e3;
+  assert.equal(f.mk().consume().error, 'pending_expired');
+  // broad scope still refused and not stored
+  const g = device(); g.mk().start({ silent: false });
+  const st3 = JSON.parse(g.local.getItem(PENDING_KEY)).state;
+  g.local.setItem(RETURN_KEY, frag(st3, 'access_token=tok&token_type=Bearer&expires_in=3599&scope=' + encodeURIComponent(SCOPE + ' https://www.googleapis.com/auth/drive')));
+  const h = g.mk(); assert.equal(h.consume().error, 'scope_too_broad'); assert.equal(h.token(), null);
+});
+
+test('stay signed in: boot decision table', () => {
+  const now = 1e9;
+  assert.equal(decideBoot({ hasToken: false, hint: '', signedOut: false, silentAt: 0, result: null, now }), 'welcome');
+  assert.equal(decideBoot({ hasToken: false, hint: 'a@b', signedOut: true, silentAt: 0, result: null, now }), 'welcome');
+  assert.equal(decideBoot({ hasToken: false, hint: 'a@b', signedOut: false, silentAt: 0, result: null, now }), 'silent');
+  assert.equal(decideBoot({ hasToken: true, hint: '', signedOut: false, silentAt: 0, result: { ok: true }, now }), 'signed_in');
+  assert.equal(decideBoot({ hasToken: false, hint: 'a@b', signedOut: false, silentAt: 0, result: { ok: false, silent: true, error: 'interaction_required' }, now }), 'welcome_expired');
+  assert.equal(decideBoot({ hasToken: false, hint: 'a@b', signedOut: false, silentAt: 0, result: { ok: false, silent: false, error: 'access_denied' }, now }), 'welcome');
 });
 
 for (const [name, fn] of tests) {
