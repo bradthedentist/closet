@@ -350,6 +350,83 @@ test('stay signed in: boot decision table', () => {
   assert.equal(decideBoot({ hasToken: false, hint: 'a@b', signedOut: false, silentAt: 0, result: { ok: false, silent: false, error: 'access_denied' }, now }), 'welcome');
 });
 
+
+// ---------------- closet loading guards ----------------
+const rootsNamed = (r, name) => [...r.mock.files.values()].filter((f) => f.name === name && f.mimeType === 'application/vnd.google-apps.folder');
+const catalogsIn = (r, rootId) => [...r.mock.files.values()].filter((f) => f.name === 'closet-catalog.json' && f.parents.includes(rootId));
+
+test('loading: existing TEST folder is reused on every later open (no duplicate folder or catalog)', async () => {
+  const r = rig(); const { q, layout } = await makeQueue(r); await q.run([photo(31), photo(32)], 'owned');
+  for (let i = 0; i < 3; i++) {
+    const l2 = await r.drive.ensureLayout('test'); assert.equal(l2.rootId, layout.rootId);
+    const st = createStore({ drive: r.drive, layout: l2, mode: 'test', cache: memoryKV() }); await st.load();
+    assert.equal(st.get().items.length, 2);
+  }
+  assert.equal(rootsNamed(r, 'Closet (app) TEST').length, 1); assert.equal(catalogsIn(r, layout.rootId).length, 1);
+});
+
+test('loading: root folder that lost its appProperties tag is found by name, not duplicated', async () => {
+  const r = rig(); const { q, layout } = await makeQueue(r); await q.run([photo(33)], 'owned');
+  r.mock.files.get(layout.rootId).appProperties = {};
+  const l2 = await r.drive.ensureLayout('test');
+  assert.equal(l2.rootId, layout.rootId); assert.equal(rootsNamed(r, 'Closet (app) TEST').length, 1);
+  const st = createStore({ drive: r.drive, layout: l2, mode: 'test', cache: memoryKV() }); await st.load();
+  assert.equal(st.get().items.length, 1);
+});
+
+test('loading: duplicate empty TEST folder + empty catalog never hides the folder that has the clothes', async () => {
+  const r = rig(); const { q, layout } = await makeQueue(r); await q.run([photo(34), photo(35)], 'owned');
+  const dup = await r.drive.ensureLayout('test'); // sanity: same root before the duplicate exists
+  assert.equal(dup.rootId, layout.rootId);
+  // simulate a duplicate created by mistake (newer, empty)
+  const dupRoot = { id: 'duproot1', name: 'Closet (app) TEST', mimeType: 'application/vnd.google-apps.folder', parents: ['root'], appProperties: { closetApp: 'root-v1', closetMode: 'test' }, bytes: null, version: 1, modifiedTime: '2026-12-26T19:37:10.000Z', createdTime: '2026-12-26T19:37:10.000Z' };
+  r.mock.files.set(dupRoot.id, dupRoot);
+  const empty = C.emptyCatalog ? C.emptyCatalog('test', NOW) : null;
+  const bytes = new TextEncoder().encode(JSON.stringify(empty));
+  r.mock.files.set('dupcat1', { id: 'dupcat1', name: 'closet-catalog.json', mimeType: 'application/json', parents: ['duproot1'], appProperties: { closetApp: 'catalog-v1', closetMode: 'test' }, bytes, version: 1, modifiedTime: '2026-12-26T19:37:19.000Z', createdTime: '2026-12-26T19:37:19.000Z' });
+  const l2 = await r.drive.ensureLayout('test');
+  assert.equal(l2.rootId, layout.rootId);
+  const st = createStore({ drive: r.drive, layout: l2, mode: 'test', cache: memoryKV() }); await st.load();
+  assert.equal(st.get().items.length, 2);
+  assert.equal(rootsNamed(r, 'Closet (app) TEST').length, 2); // duplicate left alone (never deleted)
+});
+
+test('loading: two catalogs in one folder -> the one with items wins', async () => {
+  const r = rig(); const { layout } = await makeQueue(r);
+  const { q } = await makeQueue(r); await q.run([photo(36)], 'owned');
+  const bytes = new TextEncoder().encode(JSON.stringify(C.emptyCatalog('test', NOW)));
+  r.mock.files.set('emptycat', { id: 'emptycat', name: 'closet-catalog.json', mimeType: 'application/json', parents: [layout.rootId], appProperties: { closetApp: 'catalog-v1', closetMode: 'test' }, bytes, version: 1, modifiedTime: '2026-11-01T00:00:00.000Z', createdTime: '2026-11-01T00:00:00.000Z' });
+  const st = createStore({ drive: r.drive, layout, mode: 'test', cache: memoryKV() }); await st.load();
+  assert.equal(st.get().items.length, 1); assert.equal(st.isBlocked(), false);
+});
+
+test('loading: empty Drive catalog never replaces a non-empty device copy; writes paused', async () => {
+  const r = rig(); const { q, store, layout } = await makeQueue(r); await q.run([photo(37), photo(38)], 'considering');
+  const cache = memoryKV(); await cache.set('catalog:test', { json: store.get(), version: '1' });
+  for (const f of catalogsIn(r, layout.rootId)) f.bytes = new TextEncoder().encode(JSON.stringify(C.emptyCatalog('test', NOW)));
+  const st = createStore({ drive: r.drive, layout, mode: 'test', cache }); await st.load();
+  assert.equal(st.get().items.length, 2); assert.equal(st.isBlocked(), true);
+  await assert.rejects(() => st.apply((c) => C.markRemoved(c, c.items[0].id, NOW)), (e) => e.code === 'catalog_guard');
+  const onDrive = JSON.parse(new TextDecoder().decode(catalogsIn(r, layout.rootId)[0].bytes)); assert.equal(onDrive.items.length, 0);
+});
+
+test('loading: missing Drive catalog + non-empty device copy -> no new empty catalog created', async () => {
+  const r = rig(); const { q, store, layout } = await makeQueue(r); await q.run([photo(39)], 'owned');
+  const cache = memoryKV(); await cache.set('catalog:test', { json: store.get(), version: '1' });
+  for (const f of catalogsIn(r, layout.rootId)) r.mock.files.delete(f.id);
+  const st = createStore({ drive: r.drive, layout, mode: 'test', cache }); await st.load();
+  assert.equal(st.get().items.length, 1); assert.equal(st.isBlocked(), true);
+  assert.equal(catalogsIn(r, layout.rootId).length, 0);
+});
+
+test('loading: first use still creates one empty catalog; removing every item is still allowed', async () => {
+  const r = rig(); const { q, store, layout } = await makeQueue(r);
+  assert.equal(catalogsIn(r, layout.rootId).length, 1); assert.equal(store.get().items.length, 0);
+  await q.run([photo(40)], 'owned');
+  const id = store.get().items[0].id; await store.apply((c) => C.markRemoved(c, id, NOW));
+  assert.equal(store.get().items.length, 1); assert.equal(store.get().items[0].removed, true);
+});
+
 for (const [name, fn] of tests) {
   try { await fn(); pass++; console.log('ok   ' + name); } catch (e) { failN++; console.log('FAIL ' + name + '\n     ' + (e && e.stack || e).split('\n').slice(0, 4).join('\n     ')); }
 }

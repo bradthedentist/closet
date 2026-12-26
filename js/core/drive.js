@@ -6,8 +6,9 @@ export const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 export const FOLDER = 'application/vnd.google-apps.folder';
 export class AuthError extends Error { constructor(msg) { super(msg || 'Google sign-in expired.'); this.code = 'auth'; } }
 export class DriveError extends Error { constructor(msg, status, reason) { super(msg); this.status = status; this.reason = reason; } }
-const FILE_FIELDS = 'id,name,size,mimeType,md5Checksum,sha256Checksum,version,parents,appProperties,trashed,modifiedTime';
+const FILE_FIELDS = 'id,name,size,mimeType,md5Checksum,sha256Checksum,version,parents,appProperties,trashed,modifiedTime,createdTime';
 const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+const CATALOG_FILE = 'closet-catalog.json';
 const CHUNK = 8 * 1024 * 1024; // multiple of 256 KiB
 
 export function createDrive({ fetch, getToken, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onRetry } = {}) {
@@ -54,19 +55,65 @@ export function createDrive({ fetch, getToken, sleep = (ms) => new Promise((r) =
   async function createFolder(name, parentId, appProperties) {
     return await call(API + '/files?' + q({ fields: FILE_FIELDS }), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, mimeType: FOLDER, parents: parentId ? [parentId] : undefined, appProperties }) }, { retries: 0 });
   }
+  // Folders/files by exact name among the files this app created (drive.file sees only those). Fallback for files that
+  // lost their appProperties tag; callers still check the mode before adopting anything.
+  async function findByName(name, parentId, mimeType) {
+    const parts = ['trashed=false', "name='" + esc(name) + "'"];
+    if (mimeType) parts.push("mimeType='" + esc(mimeType) + "'");
+    if (parentId) parts.push("'" + esc(parentId) + "' in parents");
+    return await list(parts.join(' and '));
+  }
   // Find-or-create a folder identified by appProperties (never by name alone). Oldest wins if a race made two.
   async function ensureFolder(name, parentId, appProperties) {
     const found = (await findByProps(appProperties, parentId)).filter((f) => f.mimeType === FOLDER).sort((a, b) => (a.modifiedTime < b.modifiedTime ? -1 : 1));
     if (found.length) return found[0];
     return await createFolder(name, parentId, appProperties);
   }
+  const byOldest = (a, b) => (a.createdTime || a.modifiedTime) < (b.createdTime || b.modifiedTime) ? -1 : 1;
+  async function readJsonFile(id) { const b = await download(id); return JSON.parse(await b.text()); }
+  // All candidate root folders for a mode: tagged ones, plus untagged ones with the exact root name (never one tagged
+  // for the other mode). Nothing is created here.
+  async function findRoots(mode) {
+    const tag = mode === 'prod' ? 'prod' : mode;
+    const rootName = mode === 'test' ? 'Closet (app) TEST' : 'Closet (app)';
+    const tagged = (await findByProps({ closetApp: 'root-v1', closetMode: tag })).filter((f) => f.mimeType === FOLDER);
+    const named = (await findByName(rootName, null, FOLDER)).filter((f) => !(f.appProperties && f.appProperties.closetMode && f.appProperties.closetMode !== tag));
+    const all = new Map(); for (const f of [...tagged, ...named]) all.set(f.id, f);
+    return [...all.values()].sort(byOldest);
+  }
+  // Pick the root to use. One candidate: that one. Several (e.g. a duplicate created by mistake): the one whose catalog
+  // holds the most items, oldest on a tie, so a new empty duplicate never hides the closet that has the clothes.
+  async function chooseRoot(roots, mode) {
+    if (roots.length <= 1) return roots[0] || null;
+    let best = null;
+    for (const root of roots) {
+      let count = -1;
+      const cats = (await findByName(CATALOG_FILE, root.id)).filter((f) => f.mimeType !== FOLDER);
+      for (const c of cats) { try { const j = await readJsonFile(c.id); if (j && j.mode === mode && Array.isArray(j.items)) count = Math.max(count, j.items.length); } catch (e) {} }
+      if (!best || count > best.count) best = { root, count };
+    }
+    return best.root;
+  }
   async function ensureLayout(mode) {
     const tag = mode === 'prod' ? 'prod' : mode;
     const rootName = mode === 'test' ? 'Closet (app) TEST' : 'Closet (app)';
-    const root = await ensureFolder(rootName, null, { closetApp: 'root-v1', closetMode: tag });
+    let root = await chooseRoot(await findRoots(mode), mode);
+    if (!root) {
+      root = await createFolder(rootName, null, { closetApp: 'root-v1', closetMode: tag });
+      // Re-check straight after creating: if another tab/device created one at the same moment, keep the oldest.
+      const again = (await findRoots(mode)).filter((f) => f.id !== root.id);
+      if (again.length && byOldest(again[0], root) < 0) root = again[0];
+    }
+    return await finishLayout(root, mode, tag);
+  }
+  async function finishLayout(root, mode, tag) {
     const sub = {};
-    for (const [key, name] of [['originals', 'Originals'], ['cutouts', 'Cutouts'], ['thumbs', 'Thumbs'], ['display', 'Display copies'], ['removed', 'Removed']])
-      sub[key] = (await ensureFolder(name, root.id, { closetApp: 'folder-v1', closetMode: tag, closetFolder: key })).id;
+    for (const [key, name] of [['originals', 'Originals'], ['cutouts', 'Cutouts'], ['thumbs', 'Thumbs'], ['display', 'Display copies'], ['removed', 'Removed']]) {
+      let f = (await findByProps({ closetApp: 'folder-v1', closetMode: tag, closetFolder: key }, root.id)).filter((x) => x.mimeType === FOLDER).sort(byOldest)[0];
+      if (!f) f = (await findByName(name, root.id, FOLDER)).sort(byOldest)[0]; // untagged subfolder: reuse, never duplicate
+      if (!f) f = await createFolder(name, root.id, { closetApp: 'folder-v1', closetMode: tag, closetFolder: key });
+      sub[key] = f.id;
+    }
     return { rootId: root.id, ...sub };
   }
   function multipartBody(meta, blob) {
@@ -136,5 +183,5 @@ export function createDrive({ fetch, getToken, sleep = (ms) => new Promise((r) =
       }
     }
   }
-  return { call, list, getMeta, download, about, findByProps, ensureFolder, ensureLayout, createSmall, updateMedia, updateJson, move, resumable, queryOffset, FILE_FIELDS };
+  return { call, list, getMeta, download, about, findByProps, findByName, findRoots, ensureFolder, ensureLayout, createSmall, updateMedia, updateJson, move, resumable, queryOffset, FILE_FIELDS };
 }
