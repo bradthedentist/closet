@@ -212,3 +212,12 @@ input,textarea,select{font:inherit;color:inherit;font-size:16px}
 .pick.c .pick-frame{box-shadow:0 0 0 1.5px var(--consider)}
 .pick .ptick{position:absolute;top:5px;right:5px;width:18px;height:18px;border-radius:50%;background:var(--ink);color:#fff;font-size:11px;line-height:18px;text-align:center;font-weight:700}
 .pick .plbl{font-size:10.5px;font-weight:500;color:var(--ink2);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Romy | Elsie switch */
+.seg.who{margin:4px 22px 6px;max-width:260px}
+.agehead{display:flex;align-items:baseline;justify-content:space-between;padding:18px 22px 0}
+.agehead h2{font-family:var(--serif);font-weight:400;font-size:28px;margin:0}
+.agehead span{font-size:13px;color:var(--ink3);font-weight:600}
+.section.sub{padding-top:10px}
+.section.sub h3{font-size:15px;font-weight:700;margin:0;color:var(--ink2)}
+.sub.unconf{color:var(--warn);font-weight:600}

@@ -65,7 +65,7 @@ export function createImportQueue(d) {
   }
   const putDerived = (job, role, folder, name, blob) => putDerivedFile(drive, props(job, role), folder, name, blob);
 
-  async function run(files, status, { signal } = {}) {
+  async function run(files, status, { signal, owner } = {}) {
     const results = [];
     const jobs = [];
     const cat0 = store.get();
@@ -119,7 +119,7 @@ export function createImportQueue(d) {
           }
         }
         d.onStatus(job.index, 'Adding to closet…');
-        const res = await store.apply((c) => addItem(c, { requestId: job.requestId, itemId: job.itemId, status: job.status, analysis: job.analysis, unavailableReason: job.unavailable,
+        const res = await store.apply((c) => addItem(c, { requestId: job.requestId, itemId: job.itemId, status: job.status, owner, analysis: job.analysis, unavailableReason: job.unavailable,
           files, view: cut ? 'cutout' : 'original', cutoutInfo: cut ? cut.info : (cutErr ? { failed: true, error: cutErr } : null),
           source: { filename: job.file.name, width: job.prep && job.prep.sourceWidth || null, height: job.prep && job.prep.sourceHeight || null, mimeType: job.file.type } }, d.now()));
         await pending.delete(job.pend.key);

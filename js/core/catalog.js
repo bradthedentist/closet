@@ -11,6 +11,16 @@ export const CATEGORY_PLURAL = Object.freeze({ tops: 'Tops', sweaters: 'Sweaters
 export const REVIEW_REASONS = Object.freeze(['close_ranking', 'may_not_be_clothing', 'could_not_decode', 'not_analyzed']);
 const TEXT_LIMITS = { name: 80, notes: 2000, brand: 80, size: 40, fabric: 120, occasion: 60, outfitName: 80 };
 const FILE_ROLES = ['original', 'display', 'cutout', 'mask', 'thumb'];
+// Owners: Romy and her daughter Elsie share one catalog file. Items/outfits without "owner" (everything saved before
+// the Elsie tab) belong to Romy; Elsie's carry owner:'elsie'. Existing records are never rewritten to add the field.
+export const OWNERS = Object.freeze(['romy', 'elsie']);
+export const ownerOf = (x) => (x && x.owner === 'elsie' ? 'elsie' : 'romy');
+export function normalizeOwner(v) {
+  if (v == null || v === '') return 'romy';
+  const s = String(v).trim().toLowerCase();
+  if (!OWNERS.includes(s)) fail('bad_owner', 'Unknown person: ' + v + ' (use romy or elsie).');
+  return s;
+}
 const SHA = /^[0-9a-f]{64}$/, MD5 = /^[0-9a-f]{32}$/, ID = /^[A-Za-z0-9_-]{6,80}$/;
 
 export class CatalogError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
@@ -69,6 +79,7 @@ export function validateItem(it) {
   if (!it || !ID.test(it.id || '') || !ID.test(it.requestId || '')) fail('bad_item', 'Item id invalid.');
   if (!STATUSES.includes(it.status)) fail('bad_item', 'Item status must be owned or considering.');
   if (typeof it.removed !== 'boolean') fail('bad_item', 'Item removed flag missing.');
+  if ('owner' in it && !OWNERS.includes(it.owner)) fail('bad_item', 'Item owner invalid.');
   validateCategory(it.category);
   for (const k of ['name', 'notes', 'brand', 'size', 'fabric']) if (typeof it[k] !== 'string' || it[k].length > TEXT_LIMITS[k]) fail('bad_item', k + ' invalid.');
   if (!it.files || typeof it.files !== 'object') fail('bad_item', 'Files missing.');
@@ -84,6 +95,7 @@ export function validateOutfit(o, itemIds) {
   if (typeof o.name !== 'string' || !o.name.trim() || o.name.length > TEXT_LIMITS.outfitName) fail('bad_outfit', 'Outfit needs a name.');
   if (typeof o.occasion !== 'string' || o.occasion.length > TEXT_LIMITS.occasion) fail('bad_outfit', 'Occasion invalid.');
   if (!Array.isArray(o.pieces) || o.pieces.length > 40) fail('bad_outfit', 'Pieces invalid.');
+  if ('owner' in o && !OWNERS.includes(o.owner)) fail('bad_outfit', 'Outfit owner invalid.');
   const seen = new Set();
   for (const p of o.pieces) {
     if (!p || !itemIds.has(p.itemId)) fail('bad_outfit', 'Outfit piece refers to an unknown item.');
@@ -104,7 +116,8 @@ export function validateCatalog(c) {
     ids.add(it.id);
     const l = c.ledger[it.requestId];
     if (!l || l.itemId !== it.id || l.sha256 !== it.files.original.sha256) fail('bad_catalog', 'Ledger does not match items.');
-    if (!it.removed) { if (live.has(it.files.original.sha256)) fail('bad_catalog', 'The same photo is in the closet twice.'); live.set(it.files.original.sha256, it.id); }
+    // The same photo may exist once per person (Romy and Elsie), never twice in one person's closet.
+    if (!it.removed) { const k = ownerOf(it) + ':' + it.files.original.sha256; if (live.has(k)) fail('bad_catalog', 'The same photo is in the closet twice.'); live.set(k, it.id); }
   }
   const oids = new Set();
   for (const o of c.outfits) { validateOutfit(o, ids); if (oids.has(o.id)) fail('bad_catalog', 'Duplicate outfit id.'); oids.add(o.id); }
@@ -123,7 +136,7 @@ export function addItem(cat, rec, now) {
     if (led.sha256 !== sha) fail('request_conflict', 'Request conflict: this request ID was used for a different photo.');
     return { catalog: cat, item: getItem(cat, led.itemId), duplicate: true, reason: 'same_request' };
   }
-  const same = c.items.find((x) => !x.removed && x.files.original.sha256 === sha);
+  const same = c.items.find((x) => !x.removed && x.files.original.sha256 === sha && ownerOf(x) === normalizeOwner(rec.owner));
   if (same) return { catalog: cat, item: same, duplicate: true, reason: 'same_photo' };
   if (!STATUSES.includes(rec.status)) fail('bad_item', 'Choose Owned or Considering.');
   const category = categoryFromAnalysis(rec.analysis, rec.unavailableReason);
@@ -138,6 +151,7 @@ export function addItem(cat, rec, now) {
     source: { filename: str(rec.source && rec.source.filename, 200), width: rec.source && rec.source.width || null, height: rec.source && rec.source.height || null, mimeType: str(rec.source && rec.source.mimeType, 100) },
     files: clone(rec.files),
   };
+  if (normalizeOwner(rec.owner) === 'elsie') item.owner = 'elsie';
   validateItem(item);
   c.items.push(item);
   c.ledger[rec.requestId] = { itemId: item.id, sha256: sha, status: rec.status, at: now };
@@ -156,7 +170,7 @@ export function importItem(cat, rec, now) {
     const prev = c.items.find((x) => !x.removed && x.seedKey === rec.seedKey);
     return { catalog: cat, item: prev, duplicate: true, reason: 'same_seed' };
   }
-  const same = c.items.find((x) => !x.removed && x.files.original.sha256 === sha);
+  const same = c.items.find((x) => !x.removed && x.files.original.sha256 === sha && ownerOf(x) === normalizeOwner(rec.owner));
   if (same) return { catalog: cat, item: same, duplicate: true, reason: 'same_photo' };
   if (!STATUSES.includes(rec.status)) fail('bad_item', 'Choose Owned or Considering.');
   const catObj = rec.category
@@ -177,6 +191,8 @@ export function importItem(cat, rec, now) {
     files: clone(rec.files),
   };
   if (rec.seedKey) item.seedKey = str(rec.seedKey, 160);
+  if (normalizeOwner(rec.owner) === 'elsie') item.owner = 'elsie';
+  if (Array.isArray(rec.unconfirmed) && rec.unconfirmed.length) item.unconfirmed = rec.unconfirmed.map((x) => str(x, 40)).filter(Boolean).slice(0, 12);
   validateItem(item);
   c.items.push(item);
   c.ledger[rec.requestId] = { itemId: item.id, sha256: sha, status: rec.status, at: now };
@@ -228,7 +244,7 @@ export function markRemoved(cat, id, now) {
 export function restoreItem(cat, id, now) {
   const c = clone(cat), it = getItem(c, id);
   if (!it.removed) return { catalog: cat, item: getItem(cat, id), changed: false };
-  if (c.items.some((x) => !x.removed && x.id !== id && x.files.original.sha256 === it.files.original.sha256)) fail('duplicate', 'The same photo is already in your closet.');
+  if (c.items.some((x) => !x.removed && x.id !== id && ownerOf(x) === ownerOf(it) && x.files.original.sha256 === it.files.original.sha256)) fail('duplicate', 'The same photo is already in your closet.');
   it.removed = false; delete it.removedAt; it.updatedAt = now; bump(c, now);
   return { catalog: c, item: it, changed: true };
 }
@@ -236,10 +252,14 @@ export function restoreItem(cat, id, now) {
 // ---- outfits ---------------------------------------------------------------------------------------------
 export function upsertOutfit(cat, o, now) {
   const c = clone(cat);
+  const i0 = c.outfits.findIndex((x) => x.id === o.id);
+  const owner = normalizeOwner(o.owner !== undefined ? o.owner : (i0 >= 0 ? c.outfits[i0].owner : undefined));
   const out = { id: o.id, name: str(o.name, TEXT_LIMITS.outfitName) || 'Untitled outfit', occasion: str(o.occasion, TEXT_LIMITS.occasion), removed: false,
     pieces: (o.pieces || []).map((p) => ({ itemId: p.itemId, x: +(+p.x).toFixed(4), y: +(+p.y).toFixed(4), w: +(+p.w).toFixed(4), rot: +(+p.rot).toFixed(2), z: Math.round(p.z) })) };
+  if (owner === 'elsie') out.owner = 'elsie';
   validateOutfit(out, new Set(c.items.map((x) => x.id)));
-  const i = c.outfits.findIndex((x) => x.id === o.id);
+  for (const p of out.pieces) { const pit = c.items.find((x) => x.id === p.itemId); if (pit && ownerOf(pit) !== owner) fail('bad_outfit', 'An outfit can only use pieces from the same closet (' + (owner === 'elsie' ? 'Elsie' : 'Romy') + ').'); }
+  const i = i0;
   if (i >= 0) { const prev = c.outfits[i]; out.createdAt = prev.createdAt; out.updatedAt = now; c.outfits[i] = out; }
   else { out.createdAt = now; out.updatedAt = now; c.outfits.push(out); }
   bump(c, now);
@@ -253,16 +273,19 @@ export function removeOutfit(cat, id, now) {
 
 // ---- queries ---------------------------------------------------------------------------------------------
 export function liveItems(c) { return c.items.filter((x) => !x.removed); }
+// Items / outfits of one person. owner 'all' keeps the old behaviour (everyone).
+export function liveOwnedBy(c, owner = 'all') { return c.items.filter((x) => !x.removed && (owner === 'all' || ownerOf(x) === owner)); }
+export function outfitsOwnedBy(c, owner = 'all') { return c.outfits.filter((o) => !o.removed && (owner === 'all' || ownerOf(o) === owner)); }
 export function findLiveBySha(c, sha) { return c.items.find((x) => !x.removed && x.files.original.sha256 === sha) || null; }
-export function counts(c, status) {
-  const list = liveItems(c).filter((x) => status === 'all' || x.status === status);
+export function counts(c, status, owner = 'all') {
+  const list = liveOwnedBy(c, owner).filter((x) => status === 'all' || x.status === status);
   const by = { all: list.length, check: list.filter((x) => x.category.value === null).length };
   for (const k of CATEGORIES) by[k] = list.filter((x) => x.category.value === k).length;
   return by;
 }
-export function query(c, { status = 'all', category = 'all', text = '' } = {}) {
+export function query(c, { status = 'all', category = 'all', text = '', owner = 'all' } = {}) {
   const t = text.trim().toLowerCase();
-  return liveItems(c)
+  return liveOwnedBy(c, owner)
     .filter((x) => status === 'all' || x.status === status)
     .filter((x) => category === 'all' || (category === 'check' ? x.category.value === null : x.category.value === category))
     .filter((x) => !t || [x.name, x.notes, x.brand, x.size, x.fabric, x.category.value ? CATEGORY_LABELS[x.category.value] : ''].join(' ').toLowerCase().includes(t))
@@ -271,4 +294,37 @@ export function query(c, { status = 'all', category = 'all', text = '' } = {}) {
 export function outfitSummary(c, o) {
   const items = o.pieces.map((p) => c.items.find((x) => x.id === p.itemId)).filter((x) => x && !x.removed);
   return { pieces: items.length, notOwned: items.filter((x) => x.status === 'considering').length };
+}
+
+// ---- Elsie: sort by age (size as written), then by category ------------------------------------------------
+// Age key from the size text only (never guessed): month ranges use their lower bound; Y/T sizes count as years.
+export function ageMonths(size) {
+  const s = String(size || '').toUpperCase().replace(/MONTHS?|MOS?\b/g, 'M').replace(/\s+/g, '');
+  if (!s) return null;
+  if (/^(NEWBORN|NB)$/.test(s)) return 0;
+  let m = s.match(/^(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))?M$/);
+  if (m) return Number(m[1]);
+  m = s.match(/^(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))?[YT]$/);
+  if (m) return Number(m[1]) * 12;
+  return null;
+}
+export function groupByAgeThenCategory(list) {
+  const bySize = new Map();
+  for (const it of list) { const k = String(it.size || '').trim() || ''; if (!bySize.has(k)) bySize.set(k, []); bySize.get(k).push(it); }
+  const keys = [...bySize.keys()].sort((a, b) => {
+    const ma = a ? ageMonths(a) : null, mb = b ? ageMonths(b) : null;
+    if (!a !== !b) return a ? -1 : 1;
+    if (ma === null && mb === null) return a.localeCompare(b);
+    if (ma === null) return 1;
+    if (mb === null) return -1;
+    return ma - mb || a.length - b.length || a.localeCompare(b);
+  });
+  return keys.map((k) => {
+    const items = bySize.get(k);
+    const cats = [];
+    for (const c of CATEGORIES) { const xs = items.filter((x) => x.category.value === c); if (xs.length) cats.push({ key: c, label: CATEGORY_PLURAL[c], items: xs }); }
+    const check = items.filter((x) => x.category.value === null);
+    if (check.length) cats.push({ key: 'check', label: 'Check type', items: check });
+    return { size: k, label: k ? 'Size ' + k : 'Size not set', count: items.length, categories: cats };
+  });
 }

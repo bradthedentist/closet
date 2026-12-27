@@ -2,17 +2,25 @@
 // Uploads each original photo unchanged (verified by SHA-256/MD5), saves a downsized display JPEG and JPEG thumbnail
 // (no cutouts), and commits each item with its prepared metadata (name, brand, size, fabric, notes, category, status).
 // Idempotent by seedKey and original SHA-256, so re-running never creates duplicate items or duplicate originals.
-import { importItem, findLiveBySha, CatalogError } from './catalog.js';
+import { importItem, findLiveBySha, CatalogError, normalizeOwner, ownerOf } from './catalog.js';
 import { CATEGORIES } from './policy.js';
 import { putDerivedFile, fileProps } from './import-queue.js';
 
 export const BUNDLE_SCHEMA = 'closet-import-v1';
 const baseName = (n) => String(n || 'photo').replace(/\.[^.]{1,6}$/, '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 80) || 'photo';
 
+// Person for a bundle item: item.owner (or item.wearer), else bundle.owner (or bundle.wearer), else Romy.
+export function bundleItemOwner(bundle, it) {
+  const v = it && (it.owner ?? it.wearer);
+  return normalizeOwner(v ?? (bundle && (bundle.owner ?? bundle.wearer)));
+}
+
 export function validateBundle(bundle) {
   if (!bundle || bundle.schema !== BUNDLE_SCHEMA || !Array.isArray(bundle.items)) throw new CatalogError('bad_bundle', 'Not a closet import bundle.');
+  normalizeOwner(bundle.owner ?? bundle.wearer);
   const seen = new Set();
   for (const it of bundle.items) {
+    bundleItemOwner(bundle, it);
     if (!it || typeof it.name !== 'string' || !it.name.trim()) throw new CatalogError('bad_bundle', 'Bundle item needs a name.');
     if (typeof it.file !== 'string' || !it.file.trim()) throw new CatalogError('bad_bundle', 'Bundle item needs a photo filename: ' + it.name);
     if (it.seedKey) {
@@ -48,7 +56,8 @@ export function createBundleImport(d) {
     for (let i = 0; i < total; i++) {
       const s = bundle.items[i];
       const c0 = store.get();
-      if (s.seedKey && c0.items.some((x) => !x.removed && x.seedKey === s.seedKey)) {
+      const owner = bundleItemOwner(bundle, s);
+      if (s.seedKey && c0.items.some((x) => !x.removed && x.seedKey === s.seedKey && ownerOf(x) === owner)) {
         skipped.push({ name: s.name, reason: 'already_imported' });
         continue;
       }
@@ -57,7 +66,8 @@ export function createBundleImport(d) {
         const file = await getFile(s.file);
         if (!file || !file.size) throw new Error('Photo file missing or empty: ' + s.file);
         const sha256 = await d.sha256(file);
-        if (findLiveBySha(store.get(), sha256)) {
+        const dupPhoto = findLiveBySha(store.get(), sha256);
+        if (dupPhoto && ownerOf(dupPhoto) === owner) {
           skipped.push({ name: s.name, reason: 'same_photo' });
           continue;
         }
@@ -81,12 +91,13 @@ export function createBundleImport(d) {
         const res = await store.apply((c) => importItem(c, {
           requestId, itemId, status: s.status || 'owned',
           name: s.name, brand: s.brand || '', size: s.size || '', fabric: s.fabric || '', notes: s.notes || '',
-          category: s.category || null, seedKey: s.seedKey || null,
+          category: s.category || null, seedKey: s.seedKey || null, owner,
+          unconfirmed: Array.isArray(s.unconfirmed) ? s.unconfirmed : null,
           files,
           source: { filename: file.name || s.file, width: prep && prep.sourceWidth || null, height: prep && prep.sourceHeight || null, mimeType: file.type || '' }
         }, now()));
         if (res.duplicate) skipped.push({ name: s.name, reason: res.reason });
-        else added.push({ name: s.name, id: res.item.id });
+        else added.push({ name: s.name, id: res.item.id, owner });
       } catch (e) {
         failed.push({ name: s.name, error: String(e && e.message || e) });
       }

@@ -20,7 +20,7 @@ if (authResult && authResult.returnTo !== undefined && authResult.returnTo !== l
 const P = new URLSearchParams(location.search);
 const MODE = P.get('local') === '1' ? 'local' : P.get('test') === '1' ? 'test' : 'prod';
 const db = openKV('closet-app-' + MODE);
-const S = { tab: 'closet', seg: 'all', cat: 'all', outfitCat: 'all', search: '', showSearch: false, email: '', layout: null, store: null, drive: null, busy: false, draft: null };
+const S = { who: 'romy', tab: 'closet', seg: 'all', cat: 'all', outfitCat: 'all', search: '', showSearch: false, email: '', layout: null, store: null, drive: null, busy: false, draft: null };
 const app = $('#app'), tabbar = $('#tabbar');
 let ML = null;
 const lazyML = async () => (ML = ML || (await import('./ml/classifier.js')));
@@ -62,6 +62,13 @@ function hydrate(root = app) {
 }
 const cat = () => S.store && S.store.get();
 const item = (id) => cat() && cat().items.find((x) => x.id === id);
+// Romy | Elsie switch. Romy's views only ever show Romy's items (items without owner), Elsie's only owner:'elsie'.
+const whoName = (w = S.who) => (w === 'elsie' ? 'Elsie' : 'Romy');
+const whoSwitchHtml = () => '<div class="seg who" role="tablist" aria-label="Whose closet"><button role="tab" data-who="romy" class="' + (S.who === 'romy' ? 'on' : '') + '">Romy</button><button role="tab" data-who="elsie" class="' + (S.who === 'elsie' ? 'on' : '') + '">Elsie</button></div>';
+function setWho(w) {
+  if (w !== 'romy' && w !== 'elsie') return;
+  if (w !== S.who) { S.who = w; S.cat = 'all'; S.outfitCat = 'all'; S.seg = 'all'; S.search = ''; try { localStorage.setItem('closet.who.' + MODE, w); } catch (e) {} }
+}
 
 // ---------------------------------------------------------------- boot / auth
 function welcome(msg) {
@@ -112,7 +119,8 @@ async function boot() {
     S.store = createStore({ drive: S.drive, layout: S.layout, mode: MODE, cache: db.kv });
     S.store.onChange(() => render());
     await S.store.load();
-    try { S.draft = JSON.parse(localStorage.getItem('closet.draft.' + MODE) || 'null'); } catch (e) {}
+    try { S.who = localStorage.getItem('closet.who.' + MODE) === 'elsie' ? 'elsie' : 'romy'; } catch (e) {}
+    loadDrafts();
     tabbar.classList.remove('hidden');
     window.addEventListener('hashchange', render);
     render();
@@ -186,28 +194,36 @@ function groupedSectionsHtml(list) {
     '<div class="pgrid">' + g.items.map(portraitCardHtml).join('') + '</div>'
   ).join('');
 }
+function ageSectionsHtml(list) {
+  return C.groupByAgeThenCategory(list).map((g) =>
+    '<div class="agesection"><div class="agehead"><h2>' + esc(g.label) + '</h2><span>' + g.count + '</span></div>' +
+    g.categories.map((k) => '<div class="section sub"><h3>' + esc(k.label) + '</h3><span>' + k.items.length + '</span></div><div class="pgrid">' + k.items.map(portraitCardHtml).join('') + '</div>').join('') +
+    '</div>'
+  ).join('');
+}
 function renderCloset(which) {
-  const c = cat(), considering = which === 'considering';
+  const c = cat(), considering = which === 'considering', who = S.who, elsie = who === 'elsie';
   const status = considering ? 'considering' : S.seg;
-  const counts = C.counts(c, status), all = C.counts(c, 'all');
-  const own = C.query(c, { status: 'owned' }).length, con = C.query(c, { status: 'considering' }).length;
+  const counts = C.counts(c, status, who), all = C.counts(c, 'all', who);
+  const own = C.query(c, { status: 'owned', owner: who }).length, con = C.query(c, { status: 'considering', owner: who }).length;
   if (S.cat !== 'all' && S.cat !== 'check' && !counts[S.cat]) S.cat = 'all';
   if (S.cat === 'check' && !counts.check) S.cat = 'all';
-  const list = C.query(c, { status, category: S.cat, text: S.search });
+  const list = C.query(c, { status, category: S.cat, text: S.search, owner: who });
   const chips = ['<button class="chip' + (S.cat === 'all' ? ' on' : '') + '" data-cat="all">All <b>' + counts.all + '</b></button>']
     .concat(counts.check ? ['<button class="chip warnchip' + (S.cat === 'check' ? ' on' : '') + '" data-cat="check">Check type <b>' + counts.check + '</b></button>'] : [])
     .concat(CATEGORIES.filter((k) => counts[k]).map((k) => '<button class="chip' + (S.cat === k ? ' on' : '') + '" data-cat="' + k + '">' + C.CATEGORY_PLURAL[k] + ' <b>' + counts[k] + '</b></button>'));
-  const emptyMsg = !all.all ? '<div class="empty"><h3>Your closet is empty</h3>Tap <b>Add</b> and choose photos of your clothes — original photos are kept intact and sorted by category.</div>'
+  const emptyMsg = !all.all ? (elsie ? '<div class="empty"><h3>Elsie’s closet is empty</h3>Tap <b>Add</b> to add photos of Elsie’s clothes, or use Settings → <b>Import items…</b> with a bundle marked for Elsie.</div>' : '<div class="empty"><h3>Your closet is empty</h3>Tap <b>Add</b> and choose photos of your clothes — original photos are kept intact and sorted by category.</div>')
     : considering && !con ? '<div class="empty"><h3>Nothing here yet</h3>Add pieces you’re thinking about buying. They stay separate from what you own and are marked “Not owned” in outfits.</div>'
     : !list.length ? '<div class="empty">No pieces match.</div>' : '';
   const bodyHtml = !list.length ? emptyMsg
-    : S.cat === 'all' ? groupedSectionsHtml(list)
+    : S.cat === 'all' ? (elsie ? ageSectionsHtml(list) : groupedSectionsHtml(list))
     : '<div class="section"><h2>' + esc(S.cat === 'check' ? 'Check type' : C.CATEGORY_PLURAL[S.cat]) + '</h2><span>' + list.length + '</span></div><div class="pgrid">' + list.map(portraitCardHtml).join('') + '</div>';
   app.innerHTML = '<div class="view">' +
     (S.store && S.store.isBlocked && S.store.isBlocked() ? '<div class="banner"><span>Google Drive returned an empty closet, so this device is showing your saved copy. Saving is paused until your Drive folder is checked.</span></div>' : '') +
-    '<div class="hdr"><div><h1>' + (considering ? 'Considering' : 'Closet') + '</h1>' +
+    '<div class="hdr"><div><h1>' + (elsie ? 'Elsie' + (considering ? ' · Considering' : '') : considering ? 'Considering' : 'Closet') + '</h1>' +
     '<div class="sub">' + (considering ? con + ' piece' + (con === 1 ? '' : 's') + ' not owned yet' : own + ' piece' + (own === 1 ? '' : 's') + (con ? ' · ' + con + ' considering' : '')) + '</div></div>' +
     '<div style="display:flex;gap:8px"><button class="iconbtn" id="srch" aria-label="Search">' + ICON.search + '</button><button class="iconbtn" id="gear" aria-label="Settings">' + ICON.gear + '</button></div></div>' +
+    whoSwitchHtml() +
     (S.showSearch ? '<div class="search"><input id="q" type="search" placeholder="Search name, brand, size, notes…" value="' + esc(S.search) + '"><button class="iconbtn" id="qclr" aria-label="Clear">' + ICON.close + '</button></div>' : '') +
     (!considering && con ? '<div class="seg"><button data-seg="all" class="' + (S.seg === 'all' ? 'on' : '') + '">All</button><button data-seg="owned" class="' + (S.seg === 'owned' ? 'on' : '') + '">Owned</button><button data-seg="considering" class="' + (S.seg === 'considering' ? 'on' : '') + '">Considering</button></div>' : '') +
     (counts.all ? '<div class="chips">' + chips.join('') + '</div>' : '') +
@@ -217,6 +233,7 @@ function renderCloset(which) {
   app.onclick = (e) => {
     const t = e.target.closest('button'); if (!t) return;
     if (t.dataset.open) return go('item/' + t.dataset.open);
+    if (t.dataset.who) { setWho(t.dataset.who); return render(); }
     if (t.dataset.seg) { S.seg = t.dataset.seg; return render(); }
     if (t.dataset.cat) { S.cat = t.dataset.cat; return render(); }
     if (t.id === 'srch') { S.showSearch = !S.showSearch; if (!S.showSearch) S.search = ''; render(); const q = $('#q'); if (q) q.focus(); return; }
@@ -229,6 +246,7 @@ function renderCloset(which) {
 // ---------------------------------------------------------------- item view (original photo)
 function renderItem(it) {
   const c = it.category, cons = it.status === 'considering';
+  const unconf = Array.isArray(it.unconfirmed) && it.unconfirmed.length ? '<div class="sub unconf">Unconfirmed: ' + esc(it.unconfirmed.join(', ')) + '</div>' : '';
   const f = photoFile(it, true);
   const media = f
     ? '<img alt="" data-photo="full" data-item="' + esc(it.id) + '">'
@@ -242,7 +260,7 @@ function renderItem(it) {
     '<div class="topnav"><button class="iconbtn" id="back" aria-label="Back">' + ICON.back + '</button><button class="iconbtn" id="more" aria-label="More">' + ICON.dots + '</button></div>' +
     '<div class="photoHero">' + media + '</div>' +
     '<div class="ititle"><div class="row"><input class="title-edit" id="iname" value="' + esc(it.name) + '" maxlength="80" aria-label="Item name"></div>' +
-    '<div class="sub">' + (cons ? '<span class="pill">Not owned · Considering</span> ' : 'Owned · ') + 'Added ' + esc(fmtDate(it.createdAt)) + '</div></div>' +
+    '<div class="sub">' + (C.ownerOf(it) === 'elsie' ? 'Elsie · ' : '') + (cons ? '<span class="pill">Not owned · Considering</span> ' : 'Owned · ') + 'Added ' + esc(fmtDate(it.createdAt)) + '</div>' + unconf + '</div>' +
     '<div class="panel"><div class="cathead"><span>Category</span><em>' + esc(catState) + '</em></div><div class="catgrid">' +
     CATEGORIES.map((k) => '<button data-setcat="' + k + '" class="' + (c.value === k ? 'on' : c.candidates && c.candidates.includes(k) ? 'cand' : '') + '">' + C.CATEGORY_LABELS[k] + '</button>').join('') +
     '</div></div>' +
@@ -254,6 +272,7 @@ function renderItem(it) {
     ['brand', 'size', 'fabric'].map((k) => '<label class="kv"><span>' + k[0].toUpperCase() + k.slice(1) + '</span><input data-f="' + k + '" value="' + esc(it[k]) + '" placeholder="Add" maxlength="' + (k === 'size' ? 40 : k === 'brand' ? 80 : 120) + '"></label>').join('') +
     '<div class="kv" style="flex-direction:column;align-items:stretch;gap:6px"><span>Notes</span><textarea data-f="notes" rows="2" placeholder="Color, care, fit, where it’s from…" maxlength="2000">' + esc(it.notes) + '</textarea></div>' +
     '</div><div style="height:20px"></div></div>';
+  if (C.ownerOf(it) !== S.who) setWho(C.ownerOf(it));
   renderTabs(cons ? 'considering' : 'closet');
   hydrate();
   app.onclick = async (e) => {
@@ -332,8 +351,9 @@ async function reprocessType(it) {
 // ---------------------------------------------------------------- add photos (original photos, no cutouts)
 function openAdd(defaultStatus) {
   if (S.busy) return toast('Already adding photos…');
+  const owner = S.who;
   let status = defaultStatus === 'considering' ? 'considering' : 'owned';
-  const s = sheet('<h2>Add clothes</h2><p>Original photos are kept intact (no cutouts) and sorted by category.</p>' +
+  const s = sheet('<h2>Add clothes' + (owner === 'elsie' ? ' · Elsie' : '') + '</h2><p>Original photos are kept intact (no cutouts) and sorted by category.</p>' +
     '<div class="seg" id="dest"><button data-s="owned">Owned</button><button data-s="considering">Considering</button></div>' +
     '<p id="destnote" style="font-size:12.5px;margin-top:8px"></p>' +
     '<input id="pick" type="file" accept="image/*" multiple class="hidden">' +
@@ -342,9 +362,9 @@ function openAdd(defaultStatus) {
   paint();
   s.el.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.s) { status = b.dataset.s; paint(); } if (b.id === 'go') $('#pick', s.el).click(); };
   const input = $('#pick', s.el);
-  input.onchange = () => { const files = Array.from(input.files || []); if (!files.length) return; s.close(); runImport(files, status); };
+  input.onchange = () => { const files = Array.from(input.files || []); if (!files.length) return; s.close(); runImport(files, status, owner); };
 }
-async function runImport(files, status) {
+async function runImport(files, status, owner = 'romy') {
   S.busy = true;
   const s = sheet('<h2>Adding ' + files.length + ' photo' + (files.length === 1 ? '' : 's') + '</h2><p id="itop">Starting…</p><div class="bar"><i id="ibar"></i></div><div class="plist" id="ilist">' +
     files.map((f, i) => '<div class="prow" data-i="' + i + '"><div><div class="pname">' + esc(f.name || 'Photo ' + (i + 1)) + '</div><div class="pstat">Waiting · ' + fmtMB(f.size) + '</div></div></div>').join('') + '</div><p style="font-size:12px;color:var(--ink3)">Keep the app open until this finishes.</p><div class="plist hidden" id="idone"><button class="btn dark">Done</button></div>', { dismissable: false });
@@ -362,7 +382,7 @@ async function runImport(files, status) {
     onItem: () => { done++; setTop('Saved ' + done + ' of ' + files.length, done / files.length); }
   };
   let out;
-  try { out = await createImportQueue(deps).run(files, status); }
+  try { out = await createImportQueue(deps).run(files, status, { owner }); }
   catch (e) { out = { results: files.map((f, i) => ({ name: f.name, index: i, outcome: 'failed', message: String(e && e.message || e) })), stopped: null }; }
   const res = out.results;
   for (const r of res) {
@@ -376,7 +396,11 @@ async function runImport(files, status) {
 }
 
 // ---------------------------------------------------------------- D-style side-by-side outfits
-const saveDraft = () => localStorage.setItem('closet.draft.' + MODE, JSON.stringify(S.draft));
+// One unsaved outfit draft per person. Romy keeps the original key 'closet.draft.<mode>'.
+const draftKey = (w) => 'closet.draft.' + MODE + (w === 'elsie' ? '.elsie' : '');
+const DRAFTS = { romy: null, elsie: null };
+function loadDrafts() { for (const w of ['romy', 'elsie']) { try { DRAFTS[w] = JSON.parse(localStorage.getItem(draftKey(w)) || 'null'); } catch (e) { DRAFTS[w] = null; } } S.draft = DRAFTS[S.who]; }
+const saveDraft = () => { DRAFTS[S.who] = S.draft; localStorage.setItem(draftKey(S.who), JSON.stringify(S.draft)); };
 function newDraft() { S.draft = { id: uuid(), name: 'New outfit', occasion: '', pieces: [], saved: false }; saveDraft(); }
 function layoutPiecesSideBySide(itemIds) {
   const n = Math.max(1, itemIds.length);
@@ -391,6 +415,7 @@ function layoutPiecesSideBySide(itemIds) {
   }));
 }
 function startDraftWith(it) {
+  setWho(C.ownerOf(it)); S.draft = DRAFTS[S.who];
   if (!S.draft) newDraft();
   if (!S.draft.pieces.some((p) => p.itemId === it.id)) {
     const ids = S.draft.pieces.map((p) => p.itemId).concat([it.id]);
@@ -423,16 +448,19 @@ function sideBySideRowHtml(pieces, removable) {
   ).join('') + '</div>';
 }
 function renderOutfits() {
-  const c = cat(); if (!S.draft) newDraft();
-  const d = S.draft, live = C.liveItems(c);
+  const c = cat(), who = S.who;
+  S.draft = DRAFTS[who];
+  if (S.draft && S.draft.pieces.some((p) => { const x = item(p.itemId); return x && C.ownerOf(x) !== who; })) S.draft = null;
+  if (!S.draft) newDraft();
+  const d = S.draft, live = C.liveOwnedBy(c, who);
   const validIds = d.pieces.map((p) => p.itemId).filter((id) => live.some((x) => x.id === id));
   d.pieces = layoutPiecesSideBySide(validIds);
-  const saved = c.outfits.filter((o) => !o.removed).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+  const saved = C.outfitsOwnedBy(c, who).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
   const existing = c.outfits.find((o) => o.id === d.id && !o.removed);
   const dirty = !existing || existing.name !== d.name || existing.occasion !== d.occasion ||
     JSON.stringify(existing.pieces.map((p) => p.itemId)) !== JSON.stringify(validIds);
   const OCC = ['Dinner', 'Trip', 'Weekend', 'Work', 'Event', 'Everyday'];
-  const counts = C.counts(c, 'all');
+  const counts = C.counts(c, 'all', who);
   if (S.outfitCat !== 'all' && !counts[S.outfitCat]) S.outfitCat = 'all';
   const pickList = live
     .filter((it) => S.outfitCat === 'all' || it.category.value === S.outfitCat)
@@ -444,8 +472,9 @@ function renderOutfits() {
     .concat(CATEGORIES.filter((k) => counts[k]).map((k) => '<button class="chip' + (S.outfitCat === k ? ' on' : '') + '" data-ocat="' + k + '">' + C.CATEGORY_PLURAL[k] + ' <b>' + counts[k] + '</b></button>'));
 
   app.innerHTML = '<div class="view">' +
-    '<div class="hdr"><div><h1>Outfits</h1><div class="sub">Pick pieces side by side and save outfits</div></div>' +
+    '<div class="hdr"><div><h1>' + (who === 'elsie' ? 'Elsie · Outfits' : 'Outfits') + '</h1><div class="sub">Pick pieces side by side and save outfits</div></div>' +
     (d.pieces.length ? '<button class="btn light small" id="onew">New</button>' : '') + '</div>' +
+    whoSwitchHtml() +
     // Active D-style outfit builder card
     '<div class="ocard active">' +
     '<div class="ocard-top"><div style="min-width:0;flex:1"><button class="ocard-title" id="oname" style="text-align:left">' + esc(d.name) + ' ' + ICON.penTitle + '</button>' +
@@ -481,6 +510,7 @@ function renderOutfits() {
   hydrate();
   app.onclick = async (e) => {
     const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.who) { setWho(t.dataset.who); return render(); }
     if (t.dataset.ocat) { S.outfitCat = t.dataset.ocat; return render(); }
     if (t.dataset.toggle) {
       const id = t.dataset.toggle;
@@ -498,7 +528,7 @@ function renderOutfits() {
     if (t.id === 'oname') { const v = prompt('Outfit name:', d.name); if (v && v.trim()) { d.name = v.trim().slice(0, 80); saveDraft(); render(); } return; }
     if (t.id === 'osave') {
       t.disabled = true;
-      await op((cc) => C.upsertOutfit(cc, { id: d.id, name: d.name, occasion: d.occasion, pieces: d.pieces }, now()), 'Outfit saved').catch(() => {});
+      await op((cc) => C.upsertOutfit(cc, { id: d.id, name: d.name, occasion: d.occasion, pieces: d.pieces, owner: who }, now()), 'Outfit saved').catch(() => {});
       d.saved = true; saveDraft(); return render();
     }
     if (t.id === 'onew') {
@@ -541,7 +571,7 @@ async function importBundleFiles(list) {
     });
     const res = await run(bundle, async (name) => byName.get(name), (txt, frac) => b.set(txt, frac));
     b.close();
-    const parts = [res.added.length + ' added'];
+    const parts = [res.added.length + ' added' + (res.added.some((a) => a.owner === 'elsie') ? ' to Elsie' : '')];
     if (res.skipped.length) parts.push(res.skipped.length + ' skipped');
     if (res.failed.length) parts.push(res.failed.length + ' failed');
     toast(parts.join(' · '), 6000);
@@ -565,7 +595,7 @@ async function renderSettings() {
     '<input id="bundlefile" type="file" accept="application/json,.json,image/*" multiple class="hidden">' +
     '<div class="hint">Select bundle.json together with its photo files to add prepared items with original photos. Duplicates are skipped automatically.</div>' +
     '<div class="section"><h2>Removed items</h2><span>' + removed.length + '</span></div>' +
-    (removed.length ? '<div class="plist">' + removed.map((it) => '<div class="prow"><img alt="" data-photo="thumb" data-item="' + esc(it.id) + '"><div><div class="pname">' + esc(it.name) + '</div><div class="pstat">Removed ' + esc(fmtDate(it.removedAt)) + ' · files in “Removed” folder</div></div><button class="btn light small" data-restore="' + esc(it.id) + '">Restore</button></div>').join('') + '</div>' : '<div class="hint">Nothing removed. Removing never deletes — files move to the Drive folder “Removed”, which you can empty yourself.</div>') +
+    (removed.length ? '<div class="plist">' + removed.map((it) => '<div class="prow"><img alt="" data-photo="thumb" data-item="' + esc(it.id) + '"><div><div class="pname">' + esc(it.name) + '</div><div class="pstat">' + (C.ownerOf(it) === 'elsie' ? 'Elsie · ' : '') + 'Removed ' + esc(fmtDate(it.removedAt)) + ' · files in “Removed” folder</div></div><button class="btn light small" data-restore="' + esc(it.id) + '">Restore</button></div>').join('') + '</div>' : '<div class="hint">Nothing removed. Removing never deletes — files move to the Drive folder “Removed”, which you can empty yourself.</div>') +
     '<button class="linkbtn" id="clearcache">Clear this device’s photo cache</button>' +
     (MODE === 'local' ? '' : '<button class="linkbtn danger" id="signout">Sign out</button>') +
     '<div class="credit">Closet ' + esc(APP_VERSION) + '. Clothing type: Marqo-FashionSigLIP (Apache-2.0). Runtime: ONNX Runtime Web (MIT). Fonts: DM Sans and Instrument Serif (SIL OFL 1.1). Notices: <a href="NOTICE.txt">NOTICE.txt</a>.</div></div>';

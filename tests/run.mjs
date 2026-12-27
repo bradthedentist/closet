@@ -487,6 +487,97 @@ test('bundle import adds prepared items with original photos and is idempotent o
   assert.equal(store.get().items.length, 2);
 });
 
+// ---------------- Elsie tab ----------------
+test('owners: existing items without owner are Romy; validation accepts old catalogs and rejects bad owner', () => {
+  let c = C.emptyCatalog('test', NOW);
+  c = C.addItem(c, recFor(1), NOW).catalog;
+  assert.equal(C.ownerOf(c.items[0]), 'romy');
+  assert.ok(!('owner' in c.items[0]), 'Romy items are not rewritten with an owner field');
+  assert.equal(C.validateCatalog(c), true);
+  const bad = JSON.parse(JSON.stringify(c)); bad.items[0].owner = 'someone';
+  assert.throws(() => C.validateCatalog(bad));
+  assert.throws(() => C.normalizeOwner('bob'));
+  assert.equal(C.normalizeOwner('Elsie'), 'elsie');
+});
+test('owners: Elsie items stay out of Romy counts/queries and vice versa; same photo allowed once per person', () => {
+  let c = C.emptyCatalog('test', NOW);
+  c = C.addItem(c, recFor(1), NOW).catalog;
+  const before = JSON.stringify(c.items[0]);
+  const r = C.addItem(c, recFor(1, { requestId: 'reqelsie1aa', itemId: 'itemelsie1b', owner: 'elsie' }), NOW);
+  assert.equal(r.duplicate, false);
+  c = r.catalog;
+  assert.equal(c.items[1].owner, 'elsie');
+  assert.equal(JSON.stringify(c.items[0]), before, 'Romy item unchanged');
+  assert.equal(C.counts(c, 'all', 'romy').all, 1);
+  assert.equal(C.counts(c, 'all', 'elsie').all, 1);
+  assert.equal(C.query(c, { owner: 'romy' }).length, 1);
+  assert.equal(C.query(c, { owner: 'elsie' })[0].id, 'itemelsie1b');
+  assert.equal(C.addItem(c, recFor(1, { requestId: 'reqelsie2aa', itemId: 'itemelsie2b', owner: 'elsie' }), NOW).duplicate, true);
+  assert.equal(C.validateCatalog(c), true);
+});
+test('owners: outfits are kept per person and cannot mix Romy and Elsie pieces', () => {
+  let c = C.emptyCatalog('test', NOW);
+  c = C.addItem(c, recFor(1), NOW).catalog;
+  c = C.addItem(c, recFor(2, { owner: 'elsie' }), NOW).catalog;
+  const [romy, elsie] = c.items;
+  const pc = (id) => ({ itemId: id, x: 0.5, y: 0.5, w: 0.3, rot: 0, z: 1 });
+  c = C.upsertOutfit(c, { id: 'outfitromy1', name: 'Dinner', occasion: '', pieces: [pc(romy.id)] }, NOW).catalog;
+  assert.ok(!('owner' in c.outfits[0]));
+  c = C.upsertOutfit(c, { id: 'outfitelsie1', name: 'Park', occasion: '', pieces: [pc(elsie.id)], owner: 'elsie' }, NOW).catalog;
+  assert.equal(c.outfits[1].owner, 'elsie');
+  assert.deepEqual(C.outfitsOwnedBy(c, 'romy').map((o) => o.id), ['outfitromy1']);
+  assert.deepEqual(C.outfitsOwnedBy(c, 'elsie').map((o) => o.id), ['outfitelsie1']);
+  c = C.upsertOutfit(c, { id: 'outfitelsie1', name: 'Park day', occasion: '', pieces: [pc(elsie.id)] }, NOW).catalog;
+  assert.equal(c.outfits[1].owner, 'elsie', 'editing keeps the owner');
+  assert.throws(() => C.upsertOutfit(c, { id: 'outfitmix11', name: 'Mix', occasion: '', pieces: [pc(romy.id)], owner: 'elsie' }, NOW));
+  assert.throws(() => C.upsertOutfit(c, { id: 'outfitmix12', name: 'Mix', occasion: '', pieces: [pc(elsie.id)] }, NOW));
+  assert.equal(C.validateCatalog(c), true);
+});
+test('Elsie grouping: by age (size as written), then by category; unknown sizes last', () => {
+  const mk = (id, size, cat) => ({ id, size, category: { value: cat } });
+  const g = C.groupByAgeThenCategory([mk('a', '2Y', 'tops'), mk('b', '18-24M', 'bottoms'), mk('c', '12-18M', 'tops'), mk('d', '18M', 'bottoms'), mk('e', '', 'tops'), mk('f', '18-24M', 'tops')]);
+  assert.deepEqual(g.map((x) => x.size), ['12-18M', '18M', '18-24M', '2Y', '']);
+  assert.deepEqual(g[2].categories.map((k) => k.key), ['tops', 'bottoms']);
+  assert.equal(g[4].label, 'Size not set');
+  assert.equal(C.ageMonths('18-24M'), 18); assert.equal(C.ageMonths('2Y'), 24); assert.equal(C.ageMonths(''), null);
+});
+test('bundle import: owner per item or per bundle sends Elsie items to Elsie; old bundles default to Romy', async () => {
+  const r = rig();
+  const layout = await r.drive.ensureLayout('test');
+  const store = createStore({ drive: r.drive, layout, mode: 'test', now: () => NOW });
+  await store.load();
+  const f1 = photo(71), f2 = photo(72), f3 = photo(73);
+  const byName = new Map([[f1.name, f1], [f2.name, f2], [f3.name, f3]]);
+  let seq = 0;
+  const run = createBundleImport({
+    drive: r.drive, layout, store, mode: 'test', now: () => NOW, uuid: () => 'eid' + (++seq) + 'xxxxxx',
+    sleep: async () => {},
+    sha256: async (f) => sha256Hex(await f.arrayBuffer()),
+    md5: async (f) => md5Hex(await f.arrayBuffer()),
+    prepare: async () => ({ ok: true, blob: new Blob([new Uint8Array(40).fill(7)], { type: 'image/jpeg' }), sourceWidth: 800, sourceHeight: 1000 }),
+    photoThumb: async () => new Blob([new Uint8Array(20).fill(8)], { type: 'image/jpeg' }),
+  });
+  await run({ schema: BUNDLE_SCHEMA, items: [{ seedKey: 'r-1', name: 'Romy top', category: 'tops', file: f1.name }] }, async (n) => byName.get(n));
+  const elsieBundle = { schema: BUNDLE_SCHEMA, owner: 'elsie', items: [
+    { seedKey: 'elsie-review-01', name: 'Bib blouse', size: '18-24M', category: 'tops', file: f2.name },
+    { seedKey: 'elsie-review-02', name: 'Pants', size: '2Y', category: 'bottoms', file: f3.name, unconfirmed: ['size'] },
+  ] };
+  const res = await run(elsieBundle, async (n) => byName.get(n));
+  assert.equal(res.added.length, 2);
+  assert.ok(res.added.every((a) => a.owner === 'elsie'));
+  const c = store.get();
+  assert.equal(C.counts(c, 'all', 'romy').all, 1);
+  assert.equal(C.counts(c, 'all', 'elsie').all, 2);
+  assert.ok(!('owner' in c.items[0]));
+  assert.deepEqual(c.items[2].unconfirmed, ['size']);
+  assert.equal(c.items[1].view, 'original');
+  const again = await run(elsieBundle, async (n) => byName.get(n));
+  assert.equal(again.added.length, 0); assert.equal(again.skipped.length, 2);
+  assert.throws(() => validateBundle({ schema: BUNDLE_SCHEMA, owner: 'bob', items: [] }));
+  assert.equal(C.validateCatalog(store.get()), true);
+});
+
+
 for (const [name, fn] of tests) {
   try { await fn(); pass++; console.log('ok   ' + name); } catch (e) { failN++; console.log('FAIL ' + name + '\n     ' + (e && e.stack || e).split('\n').slice(0, 4).join('\n     ')); }
 }
