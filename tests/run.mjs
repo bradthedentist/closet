@@ -9,6 +9,7 @@ import { createMockDrive } from '../js/core/mock-drive.js';
 import { createDrive, AuthError } from '../js/core/drive.js';
 import { createStore } from '../js/core/store.js';
 import { createImportQueue } from '../js/core/import-queue.js';
+import { createBundleImport, validateBundle, BUNDLE_SCHEMA } from '../js/core/bundle-import.js';
 import { memoryKV } from '../js/core/idb.js';
 import * as G from '../js/core/geom.js';
 import { parseAuthFragment, buildAuthUrl, redirectUriFor, SCOPE, createAuth, decideBoot, TOKEN_KEY, PENDING_KEY, RETURN_KEY, HINT_KEY } from '../js/core/auth.js';
@@ -135,7 +136,7 @@ async function makeQueue(r, mode = 'test', over = {}) {
     sha256: async (f) => sha256Hex(new Uint8Array(await f.arrayBuffer())), md5: async (f) => md5Hex(new Uint8Array(await f.arrayBuffer())),
     prepare: async (f) => (f.type === 'image/heic' && over.noHeic ? { ok: false } : { ok: true, blob: new Blob([new Uint8Array(50).fill(1)], { type: 'image/jpeg' }), width: 100, height: 120, sourceWidth: 4032, sourceHeight: 3024 }),
     classify: over.classify || (async () => ana('outerwear', 0.2, 'tops', 0.15)),
-    cutout: over.cutout || (async () => ({ cutoutBlob: new Blob([new Uint8Array(40).fill(2)], { type: 'image/png' }), maskBlob: new Blob([new Uint8Array(30).fill(3)], { type: 'image/png' }), thumbBlob: new Blob([new Uint8Array(20).fill(4)], { type: 'image/png' }), info: { model: 'mock', inputSize: 640 } })),
+    cutout: ('cutout' in over ? over.cutout : (async () => ({ cutoutBlob: new Blob([new Uint8Array(40).fill(2)], { type: 'image/png' }), maskBlob: new Blob([new Uint8Array(30).fill(3)], { type: 'image/png' }), thumbBlob: new Blob([new Uint8Array(20).fill(4)], { type: 'image/png' }), info: { model: 'mock', inputSize: 640 } }))),
     photoThumb: async () => new Blob([new Uint8Array(25).fill(5)], { type: 'image/jpeg' }), releaseClassifier: async () => {}, onStatus: () => {} };
   return { q: createImportQueue(d), store, pending, layout, d };
 }
@@ -425,6 +426,65 @@ test('loading: first use still creates one empty catalog; removing every item is
   await q.run([photo(40)], 'owned');
   const id = store.get().items[0].id; await store.apply((c) => C.markRemoved(c, id, NOW));
   assert.equal(store.get().items.length, 1); assert.equal(store.get().items[0].removed, true);
+});
+
+
+test('sweaters category is supported and outerwear displays as Jacket/Jackets', () => {
+  assert.equal(C.CATEGORY_LABELS.sweaters, 'Sweater');
+  assert.equal(C.CATEGORY_PLURAL.sweaters, 'Sweaters');
+  assert.equal(C.CATEGORY_LABELS.outerwear, 'Jacket');
+  assert.equal(C.CATEGORY_PLURAL.outerwear, 'Jackets');
+  let c = C.emptyCatalog('test', NOW);
+  c = C.importItem(c, { requestId: 'reqsweat1', itemId: 'itsweat1', status: 'owned', name: 'Kriss Kross Sweater', category: 'sweaters', size: 'M', files: { original: fileRef({ sha256: sha('sw1'), verifiedBy: 'sha256' }), display: fileRef(), thumb: fileRef() }, source: { filename: 'sw.jpg' } }, NOW).catalog;
+  assert.equal(c.items[0].category.value, 'sweaters');
+  assert.equal(c.items[0].view, 'original');
+  assert.equal(C.counts(c, 'all').sweaters, 1);
+  assert.doesNotThrow(() => C.validateCatalog(c));
+});
+
+test('original-only import queue (cutout: null) saves original + display + thumb with zero cutout files', async () => {
+  const r = rig();
+  const { q, store } = await makeQueue(r, 'test', { cutout: null });
+  const out = await q.run([photo(55)], 'owned');
+  assert.equal(out.results[0].outcome, 'added');
+  assert.equal(out.results[0].cutoutFailed, false);
+  assert.equal(store.get().items[0].view, 'original');
+  assert.equal(r.mock.byRole('cutout').length, 0);
+  assert.equal(r.mock.byRole('mask').length, 0);
+  assert.equal(r.mock.byRole('thumb').length, 1);
+});
+
+test('bundle import adds prepared items with original photos and is idempotent on re-run', async () => {
+  const r = rig();
+  const layout = await r.drive.ensureLayout('test');
+  const store = createStore({ drive: r.drive, layout, mode: 'test', now: () => NOW });
+  await store.load();
+  const f1 = photo(61), f2 = photo(62);
+  const byName = new Map([[f1.name, f1], [f2.name, f2]]);
+  let seq = 0;
+  const run = createBundleImport({
+    drive: r.drive, layout, store, mode: 'test', now: () => NOW, uuid: () => 'bid' + (++seq) + 'xxxxxx',
+    sleep: async () => {},
+    sha256: async (f) => sha256Hex(await f.arrayBuffer()),
+    md5: async (f) => md5Hex(await f.arrayBuffer()),
+    prepare: async () => ({ ok: true, blob: new Blob([new Uint8Array(40).fill(7)], { type: 'image/jpeg' }), sourceWidth: 800, sourceHeight: 1000 }),
+    photoThumb: async () => new Blob([new Uint8Array(20).fill(8)], { type: 'image/jpeg' }),
+  });
+  const bundle = { schema: BUNDLE_SCHEMA, items: [
+    { seedKey: 'romy-01', name: 'Tigger tee', brand: '', size: '', notes: '', category: 'tops', status: 'owned', file: f1.name },
+    { seedKey: 'romy-42', name: 'Kriss Kross Sweater', brand: '', size: 'M', notes: 'Color: Yellow', category: 'sweaters', status: 'owned', file: f2.name },
+  ] };
+  assert.equal(validateBundle(bundle), true);
+  const res1 = await run(bundle, async (n) => byName.get(n));
+  assert.equal(res1.added.length, 2);
+  assert.equal(res1.skipped.length, 0);
+  assert.equal(res1.failed.length, 0);
+  assert.equal(store.get().items.length, 2);
+  assert.equal(store.get().items[1].category.value, 'sweaters');
+  const res2 = await run(bundle, async (n) => byName.get(n));
+  assert.equal(res2.added.length, 0);
+  assert.equal(res2.skipped.length, 2);
+  assert.equal(store.get().items.length, 2);
 });
 
 for (const [name, fn] of tests) {

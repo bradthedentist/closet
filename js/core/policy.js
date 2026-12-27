@@ -3,7 +3,7 @@
 // Shared, dependency-free scoring/policy for Closet Organizer automatic clothing type.
 // Used identically by the Node evaluation and by the browser harness/app.
 // Scores are cosine-similarity RANKINGS, not calibrated probabilities of correctness.
-export const CATEGORIES = Object.freeze(['tops','bottoms','dresses','outerwear','shoes','bags','accessories']);
+export const CATEGORIES = Object.freeze(['tops','sweaters','bottoms','dresses','outerwear','shoes','bags','accessories']);
 export const NON_CLOTHING = 'not_clothing';
 export const PROMPTS = Object.freeze({
   tops: ['a t-shirt','a shirt','a blouse','a sweater','a tank top','a hoodie','a knit top','a polo shirt'],

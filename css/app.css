@@ -168,3 +168,47 @@ input,textarea,select{font:inherit;color:inherit;font-size:16px}
 .credit a{color:var(--ink2)}
 .spinner{width:16px;height:16px;border:2px solid #D5CCC1;border-top-color:var(--ink);border-radius:50%;animation:spin 1s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
+
+/* B-style portrait cards (3-col, original photos, grouped by category) */
+.pgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:0 16px}
+.pcard{position:relative;text-align:left;display:block;width:100%}
+.pframe{aspect-ratio:3/4;border-radius:14px;background:#fff;padding:4px;box-shadow:0 3px 10px rgba(60,50,40,.08);position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.pcard:active .pframe{transform:scale(.98);transition:transform .1s}
+.pframe img{width:100%;height:100%;border-radius:10px;display:block;object-fit:cover;object-position:center 18%}
+.pframe img.fit{object-fit:contain;background:#fff;padding:3px}
+.pmeta{padding:6px 2px 2px}
+.pname{font-size:12px;font-weight:600;line-height:1.25;color:var(--ink);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.psub{font-size:11px;color:var(--ink3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pcard.consider .pframe{box-shadow:0 0 0 1.5px var(--consider),0 3px 10px rgba(60,50,40,.08)}
+.pcard .badge{top:7px;left:7px;font-size:9.5px;padding:2px 6px}
+/* Item detail photo frame (original photo, no cutout) */
+.photoHero{margin:8px 16px 0;border-radius:22px;background:#fff;padding:10px;box-shadow:0 4px 16px rgba(60,50,40,.07);display:flex;align-items:center;justify-content:center;position:relative;min-height:280px;max-height:420px;overflow:hidden}
+.photoHero img{max-width:100%;max-height:400px;width:auto;height:auto;border-radius:14px;display:block;object-fit:contain}
+/* D-style outfit cards & side-by-side builder */
+.ocard{margin:12px 16px 0;background:#fff;border-radius:22px;padding:16px;box-shadow:0 4px 16px rgba(60,50,40,.07)}
+.ocard.active{box-shadow:0 0 0 1.5px var(--ink),0 4px 16px rgba(60,50,40,.08)}
+.ocard-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.ocard-title{font-size:17px;font-weight:600;letter-spacing:-.2px;color:var(--ink);line-height:1.2}
+.ocard-sub{font-size:12.5px;color:var(--ink3);margin-top:3px}
+.orow{display:grid;gap:8px;margin-top:12px}
+.orow.n1{grid-template-columns:minmax(0,160px)}
+.orow.n2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.orow.n3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.orow.n4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.orow.nm{grid-template-columns:repeat(auto-fill,minmax(92px,1fr))}
+.opiece{position:relative;text-align:center}
+.oframe{aspect-ratio:4/5;border-radius:12px;background:#EFECE6;overflow:hidden;display:flex;align-items:center;justify-content:center;padding:4px}
+.oframe img{width:100%;height:100%;object-fit:contain;border-radius:8px;display:block}
+.opiece .onm{font-size:11.5px;font-weight:600;color:var(--ink);margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.opiece .ocat{font-size:10.5px;color:var(--ink3)}
+.opiece .orm{position:absolute;top:5px;right:5px;width:22px;height:22px;border-radius:50%;background:rgba(30,26,22,.78);color:#fff;font-size:13px;line-height:22px;text-align:center;font-weight:700}
+.oempty{margin-top:12px;padding:26px 14px;border-radius:14px;background:var(--bg);text-align:center;font-size:13px;color:var(--ink3)}
+.pickgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:8px 16px 0}
+.pick{position:relative;text-align:center}
+.pick-frame{aspect-ratio:3/4;border-radius:12px;background:#fff;padding:3px;box-shadow:0 2px 6px rgba(60,50,40,.07);overflow:hidden;display:flex;align-items:center;justify-content:center}
+.pick-frame img{width:100%;height:100%;border-radius:9px;object-fit:cover;object-position:center 18%;display:block}
+.pick-frame img.fit{object-fit:contain;background:#fff;padding:2px}
+.pick.on .pick-frame{box-shadow:0 0 0 2px var(--ink),0 2px 8px rgba(60,50,40,.12)}
+.pick.c .pick-frame{box-shadow:0 0 0 1.5px var(--consider)}
+.pick .ptick{position:absolute;top:5px;right:5px;width:18px;height:18px;border-radius:50%;background:var(--ink);color:#fff;font-size:11px;line-height:18px;text-align:center;font-weight:700}
+.pick .plbl{font-size:10.5px;font-weight:500;color:var(--ink2);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

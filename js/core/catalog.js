@@ -6,8 +6,8 @@ import { CATEGORIES, MIN_MARGIN, POLICY_VERSION } from './policy.js';
 
 export const SCHEMA = 'closet-app-catalog-v1';
 export const STATUSES = Object.freeze(['owned', 'considering']);
-export const CATEGORY_LABELS = Object.freeze({ tops: 'Top', bottoms: 'Bottom', dresses: 'Dress', outerwear: 'Outerwear', shoes: 'Shoes', bags: 'Bag', accessories: 'Accessory' });
-export const CATEGORY_PLURAL = Object.freeze({ tops: 'Tops', bottoms: 'Bottoms', dresses: 'Dresses', outerwear: 'Outerwear', shoes: 'Shoes', bags: 'Bags', accessories: 'Accessories' });
+export const CATEGORY_LABELS = Object.freeze({ tops: 'Top', sweaters: 'Sweater', bottoms: 'Bottom', dresses: 'Dress', outerwear: 'Jacket', shoes: 'Shoes', bags: 'Bag', accessories: 'Accessory' });
+export const CATEGORY_PLURAL = Object.freeze({ tops: 'Tops', sweaters: 'Sweaters', bottoms: 'Bottoms', dresses: 'Dresses', outerwear: 'Jackets', shoes: 'Shoes', bags: 'Bags', accessories: 'Accessories' });
 export const REVIEW_REASONS = Object.freeze(['close_ranking', 'may_not_be_clothing', 'could_not_decode', 'not_analyzed']);
 const TEXT_LIMITS = { name: 80, notes: 2000, brand: 80, size: 40, fabric: 120, occasion: 60, outfitName: 80 };
 const FILE_ROLES = ['original', 'display', 'cutout', 'mask', 'thumb'];
@@ -144,6 +144,46 @@ export function addItem(cat, rec, now) {
   bump(c, now);
   return { catalog: c, item, duplicate: false };
 }
+export function importItem(cat, rec, now) {
+  const c = clone(cat);
+  const sha = rec && rec.files && rec.files.original && rec.files.original.sha256;
+  const led = c.ledger[rec.requestId];
+  if (led) {
+    if (led.sha256 !== sha) fail('request_conflict', 'Request conflict: this request ID was used for a different photo.');
+    return { catalog: cat, item: getItem(cat, led.itemId), duplicate: true, reason: 'same_request' };
+  }
+  if (rec.seedKey && c.items.some((x) => !x.removed && x.seedKey === rec.seedKey)) {
+    const prev = c.items.find((x) => !x.removed && x.seedKey === rec.seedKey);
+    return { catalog: cat, item: prev, duplicate: true, reason: 'same_seed' };
+  }
+  const same = c.items.find((x) => !x.removed && x.files.original.sha256 === sha);
+  if (same) return { catalog: cat, item: same, duplicate: true, reason: 'same_photo' };
+  if (!STATUSES.includes(rec.status)) fail('bad_item', 'Choose Owned or Considering.');
+  const catObj = rec.category
+    ? (CATEGORIES.includes(rec.category) ? { value: rec.category, source: 'user', needsReview: false, reason: 'user_set' } : fail('bad_item', 'Unknown category.'))
+    : { value: null, source: null, needsReview: true, reason: 'not_analyzed' };
+  const item = {
+    id: rec.itemId, requestId: rec.requestId, status: rec.status, removed: false, createdAt: now, updatedAt: now,
+    name: str(rec.name || (catObj.value ? CATEGORY_LABELS[catObj.value] : 'New item'), TEXT_LIMITS.name),
+    nameSource: 'user',
+    notes: str(rec.notes || '', TEXT_LIMITS.notes),
+    brand: str(rec.brand || '', TEXT_LIMITS.brand),
+    size: str(rec.size || '', TEXT_LIMITS.size),
+    fabric: str(rec.fabric || '', TEXT_LIMITS.fabric),
+    category: catObj,
+    view: 'original',
+    cutoutInfo: null,
+    source: { filename: str(rec.source && rec.source.filename, 200), width: rec.source && rec.source.width || null, height: rec.source && rec.source.height || null, mimeType: str(rec.source && rec.source.mimeType, 100) },
+    files: clone(rec.files),
+  };
+  if (rec.seedKey) item.seedKey = str(rec.seedKey, 160);
+  validateItem(item);
+  c.items.push(item);
+  c.ledger[rec.requestId] = { itemId: item.id, sha256: sha, status: rec.status, at: now };
+  bump(c, now);
+  return { catalog: c, item, duplicate: false };
+}
+
 export function editItem(cat, id, patch, now) {
   const c = clone(cat), it = getItem(c, id);
   for (const k of ['name', 'notes', 'brand', 'size', 'fabric']) if (k in patch) { it[k] = str(patch[k], TEXT_LIMITS[k]); if (k === 'name') it.nameSource = 'user'; }

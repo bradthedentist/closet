@@ -99,7 +99,7 @@ export function createImportQueue(d) {
       if (signal && signal.aborted) { r.outcome = 'skipped'; r.message = 'Stopped before saving (nothing saved)'; continue; }
       try {
         let cut = null, cutErr = null;
-        if (job.prep && job.prep.ok) {
+        if (typeof d.cutout === 'function' && job.prep && job.prep.ok) {
           d.onStatus(job.index, 'Removing background…');
           try { cut = await d.cutout(job.prep.blob); } catch (e) { cutErr = String(e && e.message || e).slice(0, 160); }
         }
@@ -120,12 +120,12 @@ export function createImportQueue(d) {
         }
         d.onStatus(job.index, 'Adding to closet…');
         const res = await store.apply((c) => addItem(c, { requestId: job.requestId, itemId: job.itemId, status: job.status, analysis: job.analysis, unavailableReason: job.unavailable,
-          files, view: cut ? 'cutout' : 'original', cutoutInfo: cut ? cut.info : { failed: true, error: cutErr },
+          files, view: cut ? 'cutout' : 'original', cutoutInfo: cut ? cut.info : (cutErr ? { failed: true, error: cutErr } : null),
           source: { filename: job.file.name, width: job.prep && job.prep.sourceWidth || null, height: job.prep && job.prep.sourceHeight || null, mimeType: job.file.type } }, d.now()));
         await pending.delete(job.pend.key);
         r.itemId = res.item.id;
         if (res.duplicate) { r.outcome = 'duplicate'; r.message = res.reason === 'same_request' ? 'Already saved' : 'Already in your closet'; continue; }
-        r.outcome = 'added'; r.review = res.item.category.value === null; r.unreadable = !(job.prep && job.prep.ok); r.cutoutFailed = !cut; r.cutoutError = cutErr;
+        r.outcome = 'added'; r.review = res.item.category.value === null; r.unreadable = !(job.prep && job.prep.ok); r.cutoutFailed = Boolean(cutErr); r.cutoutError = cutErr;
         d.onItem && d.onItem(res.item);
       } catch (e) {
         if (e instanceof AuthError) { r.outcome = 'failed'; r.message = 'Google sign-in expired - sign in again, then re-add this photo (it will resume).'; for (const j of jobs) if (!j.r.outcome) { j.r.outcome = 'skipped'; j.r.message = 'Not saved yet - sign in and add again'; } return { results, stopped: 'auth' }; }
