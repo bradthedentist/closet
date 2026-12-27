@@ -106,7 +106,7 @@ async function boot() {
     if (MODE !== 'local') {
       const a = await S.drive.about().catch(() => null);
       S.email = (a && a.user && a.user.emailAddress) || auth.hint() || '';
-      if (a && a.user && a.user.emailAddress) auth.rememberEmail(a.user.emailAddress);
+      if (a && a.user && a.user.emailAddress) auth.rememberHint(a.user.emailAddress);
     }
     S.layout = await S.drive.ensureLayout(MODE);
     S.store = createStore({ drive: S.drive, layout: S.layout, mode: MODE, cache: db.kv });
