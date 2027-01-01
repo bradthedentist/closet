@@ -10,6 +10,7 @@ import { createDrive, AuthError } from '../js/core/drive.js';
 import { createStore } from '../js/core/store.js';
 import { createImportQueue } from '../js/core/import-queue.js';
 import { createBundleImport, validateBundle, BUNDLE_SCHEMA } from '../js/core/bundle-import.js';
+import { createPhotoUpdate, validatePhotoUpdate, PHOTO_UPDATE_SCHEMA } from '../js/core/photo-update.js';
 import { memoryKV } from '../js/core/idb.js';
 import * as G from '../js/core/geom.js';
 import { parseAuthFragment, buildAuthUrl, redirectUriFor, SCOPE, createAuth, decideBoot, TOKEN_KEY, PENDING_KEY, RETURN_KEY, HINT_KEY } from '../js/core/auth.js';
@@ -575,6 +576,87 @@ test('bundle import: owner per item or per bundle sends Elsie items to Elsie; ol
   assert.equal(again.added.length, 0); assert.equal(again.skipped.length, 2);
   assert.throws(() => validateBundle({ schema: BUNDLE_SCHEMA, owner: 'bob', items: [] }));
   assert.equal(C.validateCatalog(store.get()), true);
+});
+
+
+
+test('photo update replaces display and thumb, keeps originals and outfits, skips unmatched and the other person', async () => {
+  const r = rig();
+  const layout = await r.drive.ensureLayout('test');
+  const store = createStore({ drive: r.drive, layout, mode: 'test', now: () => NOW });
+  await store.load();
+  const f1 = photo(81), f2 = photo(82), f3 = photo(83);
+  let seq = 0;
+  const imp = createBundleImport({
+    drive: r.drive, layout, store, mode: 'test', now: () => NOW, uuid: () => 'pid' + (++seq) + 'xxxxxx',
+    sleep: async () => {},
+    sha256: async (f) => sha256Hex(await f.arrayBuffer()),
+    md5: async (f) => md5Hex(await f.arrayBuffer()),
+    prepare: async () => ({ ok: true, blob: new Blob([new Uint8Array(40).fill(7)], { type: 'image/jpeg' }), sourceWidth: 800, sourceHeight: 1000 }),
+    photoThumb: async () => new Blob([new Uint8Array(20).fill(8)], { type: 'image/jpeg' }),
+  });
+  await imp({ schema: BUNDLE_SCHEMA, items: [{ seedKey: 'romy-review-02', name: 'Tigger tee', category: 'tops', file: f1.name }] }, async (n) => new Map([[f1.name, f1]]).get(n));
+  await imp({ schema: BUNDLE_SCHEMA, owner: 'elsie', items: [
+    { seedKey: 'elsie-dec31-01', name: 'Dress', category: 'dresses', file: f2.name },
+    { seedKey: 'elsie-dec31-24', name: 'Fall Floral', category: 'dresses', file: f3.name },
+  ] }, async (n) => new Map([[f2.name, f2], [f3.name, f3]]).get(n));
+  const jacket = photo(84);
+  await store.apply((c) => C.addItem(c, recFor(40, { requestId: 'reqjacket1', itemId: 'itemjacket1', name: 'Denim jacket' }), NOW));
+  const before = JSON.parse(JSON.stringify(store.get()));
+  const elsie = before.items.find((x) => x.seedKey === 'elsie-dec31-01');
+  const floral = before.items.find((x) => x.seedKey === 'elsie-dec31-24');
+  const romy = before.items.find((x) => x.seedKey === 'romy-review-02');
+  await store.apply((c) => C.upsertOutfit(c, { id: 'outfitkeep1', name: 'Keep', occasion: '', pieces: [{ itemId: romy.id, x: 0.5, y: 0.5, w: 0.3, rot: 0, z: 1 }] }, NOW));
+  const outfitsBefore = JSON.stringify(store.get().outfits);
+  const neu = photo(91), neu2 = photo(92);
+  const byName = new Map([['new-dress.jpg', neu], ['jacket.jpg', neu2]]);
+  let useq = 0;
+  const run = createPhotoUpdate({
+    drive: r.drive, layout, store, mode: 'test', now: () => NOW, uuid: () => 'upd' + (++useq) + 'xxxxxx',
+    sha256: async (f) => sha256Hex(await f.arrayBuffer()),
+    photoThumb: async () => new Blob([new Uint8Array(18).fill(3)], { type: 'image/jpeg' }),
+  });
+  const bundle = { schema: PHOTO_UPDATE_SCHEMA, owner: 'elsie', items: [
+    { seedKey: 'elsie-dec31-01', file: 'new-dress.jpg' },
+    { seedKey: 'elsie-dec31-99', file: 'new-dress.jpg' },
+    { seedKey: 'romy-review-02', file: 'new-dress.jpg' },
+    { itemId: 'itemjacket1', file: 'jacket.jpg' },
+  ] };
+  assert.equal(validatePhotoUpdate(bundle), true);
+  const res = await run(bundle, async (n) => byName.get(n));
+  assert.equal(res.updated.length, 1);
+  assert.equal(res.updated[0].owner, 'elsie');
+  assert.deepEqual(res.skipped.map((s) => s.reason).sort(), ['not_found', 'wrong_owner', 'wrong_owner']);
+  const after = store.get();
+  const e2 = after.items.find((x) => x.id === elsie.id);
+  assert.notEqual(e2.files.display.id, elsie.files.display.id);
+  assert.notEqual(e2.files.thumb.id, elsie.files.thumb.id);
+  assert.deepEqual(e2.files.original, elsie.files.original);
+  assert.equal(e2.photoHistory.length, 1);
+  assert.equal(e2.photoHistory[0].display.id, elsie.files.display.id);
+  assert.equal(e2.photoHistory[0].thumb.id, elsie.files.thumb.id);
+  assert.equal(after.items.find((x) => x.id === floral.id).files.display.id, floral.files.display.id);
+  assert.equal(after.items.find((x) => x.id === romy.id).files.display.id, romy.files.display.id);
+  assert.equal(after.items.find((x) => x.id === 'itemjacket1').files.display.id, before.items.find((x) => x.id === 'itemjacket1').files.display.id);
+  assert.equal(JSON.stringify(after.outfits), outfitsBefore);
+  const oldDisp = await r.drive.getMeta(elsie.files.display.id);
+  assert.ok(oldDisp && oldDisp.id === elsie.files.display.id, 'previous display file stays in Drive');
+  const again = await run(bundle, async (n) => byName.get(n));
+  assert.equal(again.updated.length, 0);
+  assert.ok(again.skipped.some((s) => s.reason === 'already_updated'));
+  const romyBundle = { schema: PHOTO_UPDATE_SCHEMA, owner: 'romy', items: [
+    { seedKey: 'romy-review-02', file: 'new-dress.jpg' },
+    { itemId: 'itemjacket1', file: 'jacket.jpg' },
+    { seedKey: 'elsie-dec31-01', file: 'new-dress.jpg' },
+  ] };
+  const rr = await run(romyBundle, async (n) => byName.get(n));
+  assert.equal(rr.updated.length, 2);
+  assert.deepEqual(rr.skipped.map((s) => s.reason), ['wrong_owner']);
+  const romyAfter = store.get().items.find((x) => x.id === romy.id);
+  assert.deepEqual(romyAfter.files.original, romy.files.original);
+  assert.equal(JSON.stringify(store.get().outfits), outfitsBefore);
+  assert.equal(C.validateCatalog(store.get()), true);
+  assert.throws(() => validatePhotoUpdate({ schema: PHOTO_UPDATE_SCHEMA, items: [{ file: 'x.jpg' }] }));
 });
 
 

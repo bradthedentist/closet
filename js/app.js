@@ -8,6 +8,7 @@ import { createDrive, AuthError } from './core/drive.js';
 import { createStore } from './core/store.js';
 import { createImportQueue, putDerivedFile, fileProps, ROLE_FOLDER } from './core/import-queue.js';
 import { createBundleImport } from './core/bundle-import.js';
+import { createPhotoUpdate, PHOTO_UPDATE_SCHEMA } from './core/photo-update.js';
 import { createAuth } from './core/auth.js';
 import { openKV } from './core/idb.js';
 import { createMockDrive } from './core/mock-drive.js';
@@ -561,6 +562,22 @@ async function importBundleFiles(list) {
   const b = busySheet('Importing items', 'Reading bundle.json…');
   try {
     const bundle = JSON.parse(await jsonFile.text());
+    if (bundle && bundle.schema === PHOTO_UPDATE_SCHEMA) {
+      const runUp = createPhotoUpdate({
+        drive: S.drive, layout: S.layout, store: S.store, mode: MODE, now, uuid,
+        sha256: async (f) => sha256Hex(await f.arrayBuffer()),
+        photoThumb: (blob) => Prep.photoThumb(blob),
+      });
+      const res = await runUp(bundle, async (name) => byName.get(name), (txt, frac) => b.set(txt, frac));
+      b.close();
+      const parts = [res.updated.length + ' photos replaced'];
+      if (res.skipped.length) parts.push(res.skipped.length + ' skipped');
+      if (res.failed.length) parts.push(res.failed.length + ' failed');
+      toast(parts.join(' · '), 6000);
+      S.busy = false;
+      render();
+      return;
+    }
     const run = createBundleImport({
       drive: S.drive, layout: S.layout, store: S.store, mode: MODE, now, uuid,
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -593,7 +610,7 @@ async function renderSettings() {
     '<div class="section"><h2>Import prepared items</h2><span></span></div>' +
     '<div class="plist"><button class="btn light" id="bundleimport">Import items…</button></div>' +
     '<input id="bundlefile" type="file" accept="application/json,.json,image/*" multiple class="hidden">' +
-    '<div class="hint">Select bundle.json together with its photo files to add prepared items with original photos. Duplicates are skipped automatically.</div>' +
+    '<div class="hint">Select bundle.json together with its photo files to add prepared items with original photos. Duplicates are skipped automatically. A photo-update bundle replaces the shown photos of matching items and keeps the previous photos.</div>' +
     '<div class="section"><h2>Removed items</h2><span>' + removed.length + '</span></div>' +
     (removed.length ? '<div class="plist">' + removed.map((it) => '<div class="prow"><img alt="" data-photo="thumb" data-item="' + esc(it.id) + '"><div><div class="pname">' + esc(it.name) + '</div><div class="pstat">' + (C.ownerOf(it) === 'elsie' ? 'Elsie · ' : '') + 'Removed ' + esc(fmtDate(it.removedAt)) + ' · files in “Removed” folder</div></div><button class="btn light small" data-restore="' + esc(it.id) + '">Restore</button></div>').join('') + '</div>' : '<div class="hint">Nothing removed. Removing never deletes — files move to the Drive folder “Removed”, which you can empty yourself.</div>') +
     '<button class="linkbtn" id="clearcache">Clear this device’s photo cache</button>' +
