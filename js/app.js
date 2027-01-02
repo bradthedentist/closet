@@ -2,6 +2,7 @@
 // original-photo add & bundle import, item view, settings.
 import { CLIENT_ID, HOSTED_DOMAIN, APP_VERSION } from '../config.js';
 import * as C from './core/catalog.js';
+import * as Z from './core/sizes.js';
 import { CATEGORIES } from './core/policy.js';
 import { sha256Hex, md5Hex, uuid } from './core/hash.js';
 import { createDrive, AuthError } from './core/drive.js';
@@ -29,6 +30,18 @@ if (MODE !== 'prod') $('#testbar').classList.remove('hidden');
 if (MODE === 'local') $('#testbar').textContent = 'DEVICE-ONLY DEMO · nothing is saved to Drive · gone on reload';
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// Size filters are per person and last for this browser session only.
+const SIZE_FILTER_KEY = 'closet.sizeFilters.' + MODE;
+S.sizeFilters = { romy: [], elsie: [] };
+try {
+  const saved = JSON.parse(sessionStorage.getItem(SIZE_FILTER_KEY) || '{}');
+  for (const w of ['romy', 'elsie']) if (saved && Array.isArray(saved[w])) S.sizeFilters[w] = saved[w].filter((v) => typeof v === 'string');
+} catch (e) {}
+function setSizeFilter(who, values) {
+  S.sizeFilters[who] = values;
+  try { sessionStorage.setItem(SIZE_FILTER_KEY, JSON.stringify(S.sizeFilters)); } catch (e) {}
+}
 
 // ---------------------------------------------------------------- images (Drive -> IndexedDB cache -> object URL)
 const urls = new Map(), inflight = new Map();
@@ -174,13 +187,14 @@ function portraitCardHtml(it) {
   const media = f
     ? '<img class="' + fitClass.trim() + '" alt="" data-photo="thumb" data-item="' + esc(it.id) + '">'
     : '<div class="ph">Original kept in Drive</div>';
-  const sub = it.size ? ('Size ' + it.size) : (it.brand || catLabel(it));
+  const sizes = Z.itemSizes(it), shownSize = Array.isArray(it.sizes) ? Z.sizeText(it) : it.size;
+  const sub = shownSize ? ('Size ' + shownSize) : (it.brand || catLabel(it));
   return '<button class="pcard' + (cons ? ' consider' : '') + '" data-open="' + esc(it.id) + '">' +
     '<div class="pframe">' +
     (cons ? '<span class="badge no">Not owned</span>' : '') +
     (it.category.value ? '' : '<span class="badge check">Check</span>') +
     media + '</div>' +
-    '<div class="pmeta"><div class="pname">' + esc(it.name) + '</div><div class="psub">' + esc(sub) + '</div></div></button>';
+    '<div class="pmeta"><div class="pname">' + esc(it.name) + '</div><div class="psub' + (sizes.length > 1 ? ' multi' : '') + '">' + esc(sub) + '</div></div></button>';
 }
 function groupedSectionsHtml(list) {
   const groups = [];
@@ -209,7 +223,14 @@ function renderCloset(which) {
   const own = C.query(c, { status: 'owned', owner: who }).length, con = C.query(c, { status: 'considering', owner: who }).length;
   if (S.cat !== 'all' && S.cat !== 'check' && !counts[S.cat]) S.cat = 'all';
   if (S.cat === 'check' && !counts.check) S.cat = 'all';
-  const list = C.query(c, { status, category: S.cat, text: S.search, owner: who });
+  const selectedSizes = S.sizeFilters[who] || [];
+  const list = C.query(c, { status, category: S.cat, text: S.search, owner: who, sizes: selectedSizes });
+  const sizeOptions = Z.availableSizeFilters(C.query(c, { status, owner: who }), who, selectedSizes);
+  const sizeChips = '<div class="chips sizechips" role="group" aria-label="' + (elsie ? 'Filter by age or size' : 'Filter by size') + '"><span class="sizefilter-label">Size</span>' +
+    '<button class="chip' + (!selectedSizes.length ? ' on' : '') + '" data-sizeall="1" aria-pressed="' + (!selectedSizes.length) + '">All</button>' +
+    sizeOptions.map((o) => { const on = selectedSizes.includes(o.key); return '<button class="chip' + (on ? ' on' : '') + '" data-sizefilter="' + esc(o.key) + '" aria-pressed="' + on + '">' + esc(o.label) + ' <b>' + o.count + '</b></button>'; }).join('') +
+    '</div>';
+  const chipScroll = $$('.chips', app).map((el) => el.scrollLeft);
   const chips = ['<button class="chip' + (S.cat === 'all' ? ' on' : '') + '" data-cat="all">All <b>' + counts.all + '</b></button>']
     .concat(counts.check ? ['<button class="chip warnchip' + (S.cat === 'check' ? ' on' : '') + '" data-cat="check">Check type <b>' + counts.check + '</b></button>'] : [])
     .concat(CATEGORIES.filter((k) => counts[k]).map((k) => '<button class="chip' + (S.cat === k ? ' on' : '') + '" data-cat="' + k + '">' + C.CATEGORY_PLURAL[k] + ' <b>' + counts[k] + '</b></button>'));
@@ -227,9 +248,11 @@ function renderCloset(which) {
     whoSwitchHtml() +
     (S.showSearch ? '<div class="search"><input id="q" type="search" placeholder="Search name, brand, size, notes…" value="' + esc(S.search) + '"><button class="iconbtn" id="qclr" aria-label="Clear">' + ICON.close + '</button></div>' : '') +
     (!considering && con ? '<div class="seg"><button data-seg="all" class="' + (S.seg === 'all' ? 'on' : '') + '">All</button><button data-seg="owned" class="' + (S.seg === 'owned' ? 'on' : '') + '">Owned</button><button data-seg="considering" class="' + (S.seg === 'considering' ? 'on' : '') + '">Considering</button></div>' : '') +
-    (counts.all ? '<div class="chips">' + chips.join('') + '</div>' : '') +
+    (counts.all ? '<div class="chips categorychips">' + chips.join('') + '</div>' + sizeChips : '') +
     bodyHtml + '</div>';
   renderTabs(considering ? 'considering' : 'closet');
+  if (S.renderedWho === who) $$('.chips', app).forEach((el, i) => { if (chipScroll[i]) el.scrollLeft = chipScroll[i]; });
+  S.renderedWho = who;
   hydrate();
   app.onclick = (e) => {
     const t = e.target.closest('button'); if (!t) return;
@@ -237,6 +260,12 @@ function renderCloset(which) {
     if (t.dataset.who) { setWho(t.dataset.who); return render(); }
     if (t.dataset.seg) { S.seg = t.dataset.seg; return render(); }
     if (t.dataset.cat) { S.cat = t.dataset.cat; return render(); }
+    if (t.dataset.sizeall) { setSizeFilter(who, []); return render(); }
+    if (t.dataset.sizefilter != null) {
+      const k = t.dataset.sizefilter, cur = S.sizeFilters[who] || [];
+      setSizeFilter(who, cur.includes(k) ? cur.filter((x) => x !== k) : cur.concat(k));
+      return render();
+    }
     if (t.id === 'srch') { S.showSearch = !S.showSearch; if (!S.showSearch) S.search = ''; render(); const q = $('#q'); if (q) q.focus(); return; }
     if (t.id === 'qclr') { S.search = ''; S.showSearch = false; return render(); }
     if (t.id === 'gear') return go('settings');
@@ -258,7 +287,7 @@ function renderItem(it) {
       : c.reason === 'may_not_be_clothing' ? 'May not be clothing — choose a category if it is'
       : 'Type not checked yet — choose a category');
   app.innerHTML = '<div class="view">' +
-    '<div class="topnav"><button class="iconbtn" id="back" aria-label="Back">' + ICON.back + '</button><button class="iconbtn" id="more" aria-label="More">' + ICON.dots + '</button></div>' +
+    '<div class="topnav"><button class="iconbtn" id="back" aria-label="Back">' + ICON.back + '</button><button class="iconbtn" id="more" aria-label="More">' + ICON.more + '</button></div>' +
     '<div class="photoHero">' + media + '</div>' +
     '<div class="ititle"><div class="row"><input class="title-edit" id="iname" value="' + esc(it.name) + '" maxlength="80" aria-label="Item name"></div>' +
     '<div class="sub">' + (C.ownerOf(it) === 'elsie' ? 'Elsie · ' : '') + (cons ? '<span class="pill">Not owned · Considering</span> ' : 'Owned · ') + 'Added ' + esc(fmtDate(it.createdAt)) + '</div>' + unconf + '</div>' +
@@ -270,7 +299,9 @@ function renderItem(it) {
     '</div>' +
     '<div class="cta"><button class="btn dark" id="tryo">Try in an outfit</button></div>' +
     '<div class="panel">' +
-    ['brand', 'size', 'fabric'].map((k) => '<label class="kv"><span>' + k[0].toUpperCase() + k.slice(1) + '</span><input data-f="' + k + '" value="' + esc(it[k]) + '" placeholder="Add" maxlength="' + (k === 'size' ? 40 : k === 'brand' ? 80 : 120) + '"></label>').join('') +
+    ['brand', 'size', 'fabric'].map((k) => k === 'size'
+      ? '<button class="kv sizedetail" id="editsizes"><span>Size</span><span class="sizevalues' + (Z.sizeText(it) ? '' : ' empty') + '">' + esc(Z.sizeText(it) || 'Add') + '</span><span aria-hidden="true">›</span></button>'
+      : '<label class="kv"><span>' + k[0].toUpperCase() + k.slice(1) + '</span><input data-f="' + k + '" value="' + esc(it[k]) + '" placeholder="Add" maxlength="' + (k === 'brand' ? 80 : 120) + '"></label>').join('') +
     '<div class="kv" style="flex-direction:column;align-items:stretch;gap:6px"><span>Notes</span><textarea data-f="notes" rows="2" placeholder="Color, care, fit, where it’s from…" maxlength="2000">' + esc(it.notes) + '</textarea></div>' +
     '</div><div style="height:20px"></div></div>';
   if (C.ownerOf(it) !== S.who) setWho(C.ownerOf(it));
@@ -281,6 +312,7 @@ function renderItem(it) {
     if (t.id === 'back') return history.length > 1 ? history.back() : go(cons ? 'considering' : '');
     if (t.id === 'orig') return viewOriginal(it);
     if (t.id === 'more') return moreSheet(it);
+    if (t.id === 'editsizes') return sizeSheet(item(it.id) || it);
     if (t.id === 'tryo') { startDraftWith(it); return go('outfits'); }
     if (t.dataset.setcat) return op((cc) => C.editItem(cc, it.id, { category: t.dataset.setcat }, now()), 'Saved as ' + C.CATEGORY_LABELS[t.dataset.setcat]).catch(() => {});
     if (t.dataset.st && t.dataset.st !== it.status) return op((cc) => C.setStatus(cc, it.id, t.dataset.st, now()), t.dataset.st === 'owned' ? 'Moved to Owned' : 'Moved to Considering').catch(() => {});
@@ -288,6 +320,70 @@ function renderItem(it) {
   const saveText = async (el, key) => { const v = el.value.trim(); if (v === it[key]) return; await op((cc) => C.editItem(cc, it.id, { [key]: v }, now())).catch(() => {}); };
   $('#iname').onchange = (e) => saveText(e.target, 'name');
   $$('[data-f]').forEach((el) => { el.onchange = () => saveText(el, el.dataset.f); });
+}
+function sizeSheet(it) {
+  const owner = C.ownerOf(it), initial = Z.itemSizes(it);
+  let draft = initial.slice();
+  const groups = Z.sizeChoices(owner);
+  // Existing uncommon sizes always appear as their own chips.
+  const custom = initial.filter((v) => !groups.some((g) => g.sizes.some((x) => Z.sizeKey(x) === Z.sizeKey(v))));
+  const has = (v) => draft.some((x) => Z.sizeKey(x) === Z.sizeKey(v));
+  const sh = sheet('<h2>Sizes</h2><p>Choose one or more sizes. Save applies your changes.</p>' +
+    '<div class="sizeeditor"><div id="sizesummary" aria-live="polite"></div><div class="sizegroup" id="sizecustomgroup"></div>' +
+    groups.map((g, gi) => '<div class="sizegroup"><div class="sizegroup-label">' + esc(g.label) + '</div><div class="sizeoptions" data-sizegroup="' + gi + '"></div></div>').join('') +
+    '<div class="sizeadd"><input id="sizecustom" aria-label="Add another size" placeholder="Add another size" maxlength="' + Z.MAX_SIZE_LENGTH + '" enterkeyhint="done"><button type="button" class="btn light small" id="sizeadd">Add</button></div>' +
+    '<div class="sizeerror" id="sizeerror" role="alert"></div>' +
+    '<div class="sizeactions"><button type="button" class="btn light" id="sizecancel">Cancel</button><button type="button" class="btn dark" id="sizesave">Save sizes</button></div></div>');
+  const el = sh.el;
+  const chip = (v) => '<button type="button" class="chip' + (has(v) ? ' on' : '') + '" data-picksize="' + esc(v) + '" aria-pressed="' + has(v) + '">' + esc(v) + '</button>';
+  const error = (msg) => { $('#sizeerror', el).textContent = msg || ''; };
+  function draw() {
+    $('#sizesummary', el).innerHTML = '<span>Selected</span><strong>' + esc(draft.join(Z.SIZE_SEP) || 'No size selected') + '</strong>';
+    $('#sizecustomgroup', el).innerHTML = custom.length ? '<div class="sizegroup-label">Other sizes</div><div class="sizeoptions">' + custom.map(chip).join('') + '</div>' : '';
+    $$('[data-sizegroup]', el).forEach((g) => { g.innerHTML = groups[Number(g.dataset.sizegroup)].sizes.map(chip).join(''); });
+  }
+  function addCustom() {
+    const input = $('#sizecustom', el), v = input.value.trim();
+    if (!v) return true;
+    if (v.length > Z.MAX_SIZE_LENGTH) { error('Each size can be up to ' + Z.MAX_SIZE_LENGTH + ' characters.'); return false; }
+    if (!has(v)) {
+      if (draft.length >= Z.MAX_SIZES) { error('Choose up to ' + Z.MAX_SIZES + ' sizes.'); return false; }
+      const known = groups.flatMap((g) => g.sizes).concat(custom).find((x) => Z.sizeKey(x) === Z.sizeKey(v));
+      if (!known) custom.push(v);
+      draft.push(known || v);
+    }
+    input.value = ''; error(''); draw(); return true;
+  }
+  let saving = false;
+  el.addEventListener('click', async (e) => {
+    const b = e.target.closest('button'); if (!b || saving) return;
+    if (b.dataset.picksize != null) {
+      const v = b.dataset.picksize;
+      if (has(v)) draft = draft.filter((x) => Z.sizeKey(x) !== Z.sizeKey(v));
+      else if (draft.length >= Z.MAX_SIZES) return error('Choose up to ' + Z.MAX_SIZES + ' sizes.');
+      else draft.push(v);
+      error(''); return draw();
+    }
+    if (b.id === 'sizeadd') return addCustom();
+    if (b.id === 'sizecancel') return sh.close();
+    if (b.id === 'sizesave') {
+      if (!addCustom()) return;
+      if (JSON.stringify(draft) === JSON.stringify(initial)) return sh.close();
+      saving = true; sh.scrim.dataset.busy = '1';
+      $$('button,input', el).forEach((x) => { x.disabled = true; });
+      const values = draft.slice();
+      try {
+        await op((cc) => C.editItem(cc, it.id, { sizes: values }, now()), 'Sizes saved');
+        sh.close();
+      } catch (err) {
+        saving = false; delete sh.scrim.dataset.busy;
+        $$('button,input', el).forEach((x) => { x.disabled = false; });
+        error(err && err.message || 'Could not save');
+      }
+    }
+  });
+  $('#sizecustom', el).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!saving) addCustom(); } });
+  draw();
 }
 function moreSheet(it) {
   const canRe = it.category.source !== 'user';

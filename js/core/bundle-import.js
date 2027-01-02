@@ -90,7 +90,7 @@ export function createBundleImport(d) {
         }
         const res = await store.apply((c) => importItem(c, {
           requestId, itemId, status: s.status || 'owned',
-          name: s.name, brand: s.brand || '', size: s.size || '', fabric: s.fabric || '', notes: s.notes || '',
+          name: s.name, brand: s.brand || '', size: s.size || '', ...('sizes' in s ? { sizes: s.sizes } : {}), fabric: s.fabric || '', notes: s.notes || '',
           category: s.category || null, seedKey: s.seedKey || null, owner,
           unconfirmed: Array.isArray(s.unconfirmed) ? s.unconfirmed : null,
           files,

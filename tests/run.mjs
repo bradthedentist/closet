@@ -660,6 +660,124 @@ test('photo update replaces display and thumb, keeps originals and outfits, skip
 });
 
 
+
+// ---------------- sizes v1.0.8 ----------------
+const testFsSize = await import('node:fs');
+const Z = await import('../js/core/sizes.js');
+function sizeFixture() {
+  let c = C.emptyCatalog('test', NOW);
+  const rows = [
+    [1, 'elsie', '12-18M', 'tops'], [2, 'elsie', '18-24M', 'tops'], [3, 'elsie', '12M', 'sweaters'],
+    [4, 'elsie', '2T (1½-2Y)', 'dresses'], [5, 'elsie', '2Y', 'tops'], [6, 'elsie', '', 'tops'],
+    [7, 'elsie', 'One size', 'accessories'], [8, 'romy', 'M', 'tops'], [9, 'romy', 'L', 'tops'],
+    [10, 'romy', 'M', 'sweaters'], [11, 'romy', '', 'shoes'], [12, 'romy', '9', 'shoes'],
+  ];
+  for (const [n, owner, size, category] of rows) c = C.importItem(c, { ...recFor(n, { owner, view: 'original' }), name: 'Piece ' + n, size, category }, NOW).catalog;
+  return c;
+}
+const sizeNames = (list) => list.map((x) => Number(x.name.split(' ')[1])).sort((a, b) => a - b);
+
+test('sizes: legacy values read as one size; loading and unrelated edits do not migrate records', async () => {
+  const r = rig(); const { store, layout } = await makeQueue(r);
+  const fixture = sizeFixture();
+  await store.apply((cc) => ({ catalog: { ...fixture, rev: cc.rev + 1 } }));
+  const before = JSON.stringify(store.get());
+  const reopened = createStore({ drive: r.drive, layout, mode: 'test', cache: memoryKV(), now: () => NOW });
+  await reopened.load();
+  assert.equal(JSON.stringify(reopened.get()), before);
+  const first = reopened.get().items[0];
+  assert.deepEqual(Z.itemSizes(first), ['12-18M']);
+  assert.deepEqual(Z.itemSizes({ size: '' }), []);
+  Z.availableSizeFilters(reopened.get().items, 'elsie');
+  assert.equal(JSON.stringify(reopened.get()), before);
+  const edited = C.editItem(reopened.get(), first.id, { brand: 'Test brand' }, NOW);
+  assert.equal('sizes' in edited.item, false);
+  assert.equal(edited.item.size, '12-18M');
+});
+
+test('sizes: save multiple sizes, keep legacy display string, deduplicate, clear and validate', () => {
+  const c = sizeFixture(), before = JSON.stringify(c), id = c.items[0].id;
+  const values = ['12-18M', '18-24M', '2T (1½-2Y)', '3T', 'Custom stretch size'];
+  const r = C.editItem(c, id, { sizes: [...values, ' 3t '] }, NOW);
+  assert.deepEqual(r.item.sizes, values);
+  assert.equal(r.item.size, '12-18M · 18-24M · 2T (1½-2Y) · 3T · Custom stretch size');
+  assert.ok(r.item.size.length > 40);
+  assert.equal(JSON.stringify(c), before);
+  assert.deepEqual(r.catalog.items.slice(1), c.items.slice(1));
+  assert.deepEqual(r.catalog.outfits, c.outfits);
+  assert.equal(C.validateCatalog(JSON.parse(JSON.stringify(r.catalog))), true);
+  const legacy = C.editItem(r.catalog, id, { size: '2Y' }, NOW);
+  assert.deepEqual(legacy.item.sizes, ['2Y']); assert.equal(legacy.item.size, '2Y');
+  assert.deepEqual(Z.itemSizes({ ...r.item, size: '4T' }), ['4T']);
+  const cleared = C.editItem(r.catalog, id, { sizes: [] }, NOW);
+  assert.deepEqual(cleared.item.sizes, []); assert.equal(cleared.item.size, '');
+  assert.deepEqual(Z.ageBuckets(cleared.item), [Z.OTHER_SIZE]);
+  for (const bad of ['M', [''], [3], ['x'.repeat(41)], Array.from({ length: 31 }, (_, i) => String(i))]) assert.throws(() => C.editItem(c, id, { sizes: bad }, NOW));
+  const imported = C.importItem(c, { ...recFor(20, { owner: 'elsie', view: 'original' }), name: 'Imported', sizes: ['6-12M', '12-18M'] }, NOW);
+  assert.equal(imported.item.size, '6-12M · 12-18M');
+  assert.ok(C.groupByAgeThenCategory(r.catalog.items.filter((x) => C.ownerOf(x) === 'elsie')).some((g) => g.label === 'Size ' + r.item.size && g.count === 1));
+});
+
+test('sizes: Elsie age buckets parse ranges, toddler sizes and boundaries', () => {
+  const b = (size) => Z.ageBuckets({ size });
+  assert.deepEqual(b('0-6M'), ['0-6M']);
+  assert.deepEqual(b('12-18M'), ['12-18M']);
+  assert.deepEqual(b('18-24M'), ['18-24M']);
+  assert.deepEqual(b('12M'), ['6-12M', '12-18M']);
+  assert.deepEqual(b('18M'), ['12-18M', '18-24M']);
+  assert.deepEqual(b('18M (12-18M)'), ['12-18M', '18-24M']);
+  assert.deepEqual(b('9–18 months'), ['6-12M', '12-18M']);
+  for (const s of ['2T', '2Y', '2T (1½-2Y)', '24-36M']) assert.deepEqual(b(s), ['2T/2Y']);
+  assert.deepEqual(b('3T'), ['3T+']);
+  assert.deepEqual(b('3T+'), ['3T+']);
+  assert.deepEqual(b('18M-2Y'), ['18-24M']);
+  assert.deepEqual(b('Newborn'), ['0-6M']);
+  assert.deepEqual(b('1Y'), ['12-18M', '18-24M']);
+  assert.deepEqual(b('custom (12-18M)'), ['12-18M']);
+  for (const s of ['', 'unknown', 'One size', 'M', '24-12M', '8']) assert.deepEqual(b(s), [Z.OTHER_SIZE]);
+  assert.deepEqual(Z.ageBuckets({ size: '12-18M · Custom', sizes: ['12-18M', 'Custom'] }), ['12-18M', Z.OTHER_SIZE]);
+});
+
+test('sizes: age filter uses every size and combines with category (AND); sizes combine with OR', () => {
+  let c = sizeFixture();
+  c = C.editItem(c, c.items[0].id, { sizes: ['12-18M', '3T'] }, NOW).catalog;
+  const q = (o) => sizeNames(C.query(c, { owner: 'elsie', ...o }));
+  assert.deepEqual(q({ sizes: ['12-18M'] }), [1, 3]);
+  assert.deepEqual(q({ sizes: ['3T+'] }), [1]);
+  assert.deepEqual(q({ sizes: ['2T/2Y'] }), [4, 5]);
+  assert.deepEqual(q({ sizes: ['12-18M', '18-24M'] }), [1, 2, 3]);
+  assert.deepEqual(q({ category: 'tops', sizes: ['12-18M', '18-24M'] }), [1, 2]);
+  assert.deepEqual(q({ category: 'sweaters', sizes: ['18-24M'] }), []);
+  assert.deepEqual(q({ sizes: [Z.OTHER_SIZE] }), [6, 7]);
+  assert.deepEqual(q({ sizes: [] }), [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(Z.availableSizeFilters(C.liveOwnedBy(c, 'elsie'), 'elsie').map((o) => o.label), ['6-12M', '12-18M', '18-24M', '2T/2Y', '3T+', 'Other']);
+});
+
+test('sizes: Romy filters come from her own items and all their sizes, combined with category', () => {
+  let c = sizeFixture();
+  c = C.editItem(c, c.items[9].id, { sizes: ['M', 'S'] }, NOW).catalog;
+  c = C.editItem(c, c.items[7].id, { sizes: ['M'] }, NOW).catalog;
+  const removed = C.markRemoved(c, c.items[11].id, NOW).catalog;
+  assert.deepEqual(Z.availableSizeFilters(C.liveOwnedBy(removed, 'romy'), 'romy').map((o) => [o.label, o.count]), [['S', 1], ['M', 2], ['L', 1], ['Other', 1]]);
+  const q = (o) => sizeNames(C.query(c, { owner: 'romy', ...o }));
+  assert.deepEqual(q({ sizes: ['size:s'] }), [10]);
+  assert.deepEqual(q({ sizes: ['size:m', 'size:l'] }), [8, 9, 10]);
+  assert.deepEqual(q({ category: 'tops', sizes: ['size:m', 'size:l'] }), [8, 9]);
+  assert.deepEqual(q({ category: 'sweaters', sizes: ['size:l'] }), []);
+  assert.deepEqual(q({ sizes: [Z.OTHER_SIZE] }), [11]);
+  assert.deepEqual(q({ text: 'S', sizes: ['size:s'] }), [10]);
+  assert.deepEqual(Z.sizeChoices('romy').map((g) => g.label), ['Letters', 'Numeric', 'Shoes']);
+});
+
+test('sizes: item page More button uses an existing icon', () => {
+  const appSrc = testFsSize.readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+  const uiSrc = testFsSize.readFileSync(new URL('../js/ui.js', import.meta.url), 'utf8');
+  const m = appSrc.match(/id="more"[^\n]*?ICON\.(\w+)/);
+  assert.ok(m);
+  assert.match(uiSrc, new RegExp('^\\s*' + m[1] + ':', 'm'));
+});
+
+
 for (const [name, fn] of tests) {
   try { await fn(); pass++; console.log('ok   ' + name); } catch (e) { failN++; console.log('FAIL ' + name + '\n     ' + (e && e.stack || e).split('\n').slice(0, 4).join('\n     ')); }
 }

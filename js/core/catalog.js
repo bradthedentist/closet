@@ -3,6 +3,7 @@
 // Category provenance: 'ai_suggested' (on-device model, provisional policy), 'user' (Romy set it), or null (needs a check).
 // Brand / size / fabric are ONLY ever user-entered; nothing in this module fills them.
 import { CATEGORIES, MIN_MARGIN, POLICY_VERSION } from './policy.js';
+import { SIZE_SEP, MAX_SIZE_LENGTH, MAX_SIZES, MAX_JOINED_SIZE, filterBySize, itemSizes, parseAge } from './sizes.js';
 
 export const SCHEMA = 'closet-app-catalog-v1';
 export const STATUSES = Object.freeze(['owned', 'considering']);
@@ -81,7 +82,13 @@ export function validateItem(it) {
   if (typeof it.removed !== 'boolean') fail('bad_item', 'Item removed flag missing.');
   if ('owner' in it && !OWNERS.includes(it.owner)) fail('bad_item', 'Item owner invalid.');
   validateCategory(it.category);
-  for (const k of ['name', 'notes', 'brand', 'size', 'fabric']) if (typeof it[k] !== 'string' || it[k].length > TEXT_LIMITS[k]) fail('bad_item', k + ' invalid.');
+  if ('sizes' in it) {
+    if (!Array.isArray(it.sizes) || it.sizes.length > MAX_SIZES || it.sizes.some((v) => typeof v !== 'string' || !v.trim() || v.length > MAX_SIZE_LENGTH)) fail('bad_item', 'sizes invalid.');
+  }
+  for (const k of ['name', 'notes', 'brand', 'size', 'fabric']) {
+    const limit = k === 'size' && Array.isArray(it.sizes) ? MAX_JOINED_SIZE : TEXT_LIMITS[k];
+    if (typeof it[k] !== 'string' || it[k].length > limit) fail('bad_item', k + ' invalid.');
+  }
   if (!it.files || typeof it.files !== 'object') fail('bad_item', 'Files missing.');
   validateFile(it.files.original, 'original');
   const unreadable = it.category.reason === 'could_not_decode' && it.view === 'original';
@@ -190,6 +197,7 @@ export function importItem(cat, rec, now) {
     source: { filename: str(rec.source && rec.source.filename, 200), width: rec.source && rec.source.width || null, height: rec.source && rec.source.height || null, mimeType: str(rec.source && rec.source.mimeType, 100) },
     files: clone(rec.files),
   };
+  if ('sizes' in rec) applySizes(item, rec.sizes);
   if (rec.seedKey) item.seedKey = str(rec.seedKey, 160);
   if (normalizeOwner(rec.owner) === 'elsie') item.owner = 'elsie';
   if (Array.isArray(rec.unconfirmed) && rec.unconfirmed.length) item.unconfirmed = rec.unconfirmed.map((x) => str(x, 40)).filter(Boolean).slice(0, 12);
@@ -200,9 +208,28 @@ export function importItem(cat, rec, now) {
   return { catalog: c, item, duplicate: false };
 }
 
+function applySizes(it, values) {
+  if (!Array.isArray(values)) fail('bad_item', 'Sizes must be a list.');
+  const out = [], seen = new Set();
+  for (const v of values) {
+    if (typeof v !== 'string' || !v.trim()) fail('bad_item', 'Enter a size.');
+    const s = v.trim();
+    if (s.length > MAX_SIZE_LENGTH) fail('bad_item', 'Each size can be up to ' + MAX_SIZE_LENGTH + ' characters.');
+    const k = s.replace(/\s+/g, ' ').toLowerCase();
+    if (!seen.has(k)) { seen.add(k); out.push(s); }
+  }
+  if (out.length > MAX_SIZES) fail('bad_item', 'Choose up to ' + MAX_SIZES + ' sizes.');
+  it.sizes = out;
+  it.size = out.join(SIZE_SEP);
+}
 export function editItem(cat, id, patch, now) {
   const c = clone(cat), it = getItem(c, id);
-  for (const k of ['name', 'notes', 'brand', 'size', 'fabric']) if (k in patch) { it[k] = str(patch[k], TEXT_LIMITS[k]); if (k === 'name') it.nameSource = 'user'; }
+  for (const k of ['name', 'notes', 'brand', 'size', 'fabric']) if (k in patch) {
+    it[k] = str(patch[k], TEXT_LIMITS[k]);
+    if (k === 'name') it.nameSource = 'user';
+    if (k === 'size' && Array.isArray(it.sizes)) it.sizes = it.size ? [it.size] : [];
+  }
+  if ('sizes' in patch) applySizes(it, patch.sizes);
   if ('category' in patch) {
     if (!CATEGORIES.includes(patch.category)) fail('bad_item', 'Unknown category.');
     it.category = { ...it.category, value: patch.category, source: 'user', needsReview: false, reason: 'user_set', candidates: undefined };
@@ -283,13 +310,14 @@ export function counts(c, status, owner = 'all') {
   for (const k of CATEGORIES) by[k] = list.filter((x) => x.category.value === k).length;
   return by;
 }
-export function query(c, { status = 'all', category = 'all', text = '', owner = 'all' } = {}) {
+export function query(c, { status = 'all', category = 'all', text = '', owner = 'all', sizes = [] } = {}) {
   const t = text.trim().toLowerCase();
-  return liveOwnedBy(c, owner)
+  const found = liveOwnedBy(c, owner)
     .filter((x) => status === 'all' || x.status === status)
     .filter((x) => category === 'all' || (category === 'check' ? x.category.value === null : x.category.value === category))
-    .filter((x) => !t || [x.name, x.notes, x.brand, x.size, x.fabric, x.category.value ? CATEGORY_LABELS[x.category.value] : ''].join(' ').toLowerCase().includes(t))
+    .filter((x) => !t || [x.name, x.notes, x.brand, x.size, ...itemSizes(x), x.fabric, x.category.value ? CATEGORY_LABELS[x.category.value] : ''].join(' ').toLowerCase().includes(t))
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+  return filterBySize(found, owner, sizes);
 }
 export function outfitSummary(c, o) {
   const items = o.pieces.map((p) => c.items.find((x) => x.id === p.itemId)).filter((x) => x && !x.removed);
@@ -311,8 +339,14 @@ export function ageMonths(size) {
 export function groupByAgeThenCategory(list) {
   const bySize = new Map();
   for (const it of list) { const k = String(it.size || '').trim() || ''; if (!bySize.has(k)) bySize.set(k, []); bySize.get(k).push(it); }
+  const sortAge = (k) => {
+    const multi = bySize.get(k).find((it) => Array.isArray(it.sizes) && itemSizes(it).length > 1);
+    if (!multi) return k ? ageMonths(k) : null;
+    const ages = itemSizes(multi).map(parseAge).filter(Boolean).map((a) => a.min);
+    return ages.length ? Math.min(...ages) : null;
+  };
   const keys = [...bySize.keys()].sort((a, b) => {
-    const ma = a ? ageMonths(a) : null, mb = b ? ageMonths(b) : null;
+    const ma = sortAge(a), mb = sortAge(b);
     if (!a !== !b) return a ? -1 : 1;
     if (ma === null && mb === null) return a.localeCompare(b);
     if (ma === null) return 1;

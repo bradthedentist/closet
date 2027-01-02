@@ -221,3 +221,24 @@ input,textarea,select{font:inherit;color:inherit;font-size:16px}
 .section.sub{padding-top:10px}
 .section.sub h3{font-size:15px;font-weight:700;margin:0;color:var(--ink2)}
 .sub.unconf{color:var(--warn);font-weight:600}
+
+/* Size filters and multi-size editor */
+.chips.sizechips{align-items:center;padding-top:6px}
+.sizefilter-label{font-size:12px;font-weight:600;color:var(--ink2);flex:none}
+.psub.multi{white-space:normal;overflow-wrap:anywhere}
+.sizedetail .sizevalues{flex:1;text-align:right;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.sizedetail .sizevalues.empty{font-weight:400;color:var(--ink3)}
+.sizeeditor{padding:12px 20px 4px}
+#sizesummary{display:flex;gap:8px;align-items:baseline;font-size:13px;padding:10px 12px;background:var(--paper);border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+#sizesummary span{color:var(--ink2);flex:none}
+#sizesummary strong{font-weight:600}
+.sizegroup{margin-top:16px}
+.sizegroup:empty{display:none}
+.sizegroup-label{font-size:12px;font-weight:600;color:var(--ink2);margin-bottom:8px}
+.sizeoptions{display:flex;flex-wrap:wrap;gap:8px}
+.sizeoptions .chip{min-height:36px;min-width:44px;overflow-wrap:anywhere}
+.sizeadd{display:flex;gap:8px;margin-top:18px}
+.sizeadd input{flex:1;min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--paper)}
+.sizeerror{color:#A2442F;font-size:12.5px;margin-top:6px}
+.sizeerror:empty{display:none}
+.sizeactions{display:flex;gap:10px;margin-top:18px;position:sticky;bottom:-18px;background:var(--bg);padding:8px 0}
