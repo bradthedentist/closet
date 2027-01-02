@@ -242,3 +242,17 @@ input,textarea,select{font:inherit;color:inherit;font-size:16px}
 .sizeerror{color:#A2442F;font-size:12.5px;margin-top:6px}
 .sizeerror:empty{display:none}
 .sizeactions{display:flex;gap:10px;margin-top:18px;position:sticky;bottom:-18px;background:var(--bg);padding:8px 0}
+
+/* Sets */
+.pframe.setframe{background:#F7F3EE}
+.pframe img.setphoto{object-fit:contain;object-position:center;background:#F7F3EE}
+.setcomp{width:100%;height:100%;display:grid;gap:4px;background:#F7F3EE;border-radius:10px;padding:4px}
+.setcomp.n2{grid-template-columns:1fr 1fr}
+.setcomp.n3,.setcomp.n4{grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
+.setcomp img{width:100%;height:100%;min-height:0;object-fit:contain;object-position:center;display:block;background:#F7F3EE;border-radius:6px}
+.badge.setbadge{position:absolute;top:7px;right:7px;background:rgba(30,26,22,.72);color:#fff;border-radius:8px;font-weight:600}
+.photoHero.sethero{background:#F7F3EE}
+.photoHero.sethero img.setphoto{max-width:100%;max-height:400px;object-fit:contain}
+.photoHero.sethero .setcomp{width:min(100%,300px);aspect-ratio:3/4}
+.setpieces .setpiece{width:100%;text-align:left;display:flex;align-items:center;gap:12px}
+.setpieces .setpiece>div{flex:1;min-width:0}

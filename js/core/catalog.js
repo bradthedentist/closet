@@ -4,6 +4,7 @@
 // Brand / size / fabric are ONLY ever user-entered; nothing in this module fills them.
 import { CATEGORIES, MIN_MARGIN, POLICY_VERSION } from './policy.js';
 import { SIZE_SEP, MAX_SIZE_LENGTH, MAX_SIZES, MAX_JOINED_SIZE, filterBySize, itemSizes, parseAge } from './sizes.js';
+import { validateSets } from './sets.js';
 
 export const SCHEMA = 'closet-app-catalog-v1';
 export const STATUSES = Object.freeze(['owned', 'considering']);
@@ -126,6 +127,7 @@ export function validateCatalog(c) {
     // The same photo may exist once per person (Romy and Elsie), never twice in one person's closet.
     if (!it.removed) { const k = ownerOf(it) + ':' + it.files.original.sha256; if (live.has(k)) fail('bad_catalog', 'The same photo is in the closet twice.'); live.set(k, it.id); }
   }
+  validateSets(c);
   const oids = new Set();
   for (const o of c.outfits) { validateOutfit(o, ids); if (oids.has(o.id)) fail('bad_catalog', 'Duplicate outfit id.'); oids.add(o.id); }
   return true;

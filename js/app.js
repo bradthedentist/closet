@@ -10,6 +10,7 @@ import { createStore } from './core/store.js';
 import { createImportQueue, putDerivedFile, fileProps, ROLE_FOLDER } from './core/import-queue.js';
 import { createBundleImport } from './core/bundle-import.js';
 import { createPhotoUpdate, PHOTO_UPDATE_SCHEMA } from './core/photo-update.js';
+import * as ST from './core/sets.js';
 import { createAuth } from './core/auth.js';
 import { openKV } from './core/idb.js';
 import { createMockDrive } from './core/mock-drive.js';
@@ -69,6 +70,11 @@ function urlFor(f) {
 function setImg(img, f) { if (!f) return; urlFor(f).then((u) => { if (u) img.src = u; }).catch((e) => { if (e instanceof AuthError) onAuthLost(); }); }
 function hydrate(root = app) {
   $$('img[data-photo]', root).forEach((img) => {
+    if (img.dataset.photo === 'set') {
+      const st = cat() && ST.setsOf(cat()).find((x) => x.id === img.dataset.set);
+      if (st && st.photo) setImg(img, img.dataset.full && st.photo.original ? st.photo.original : st.photo.thumb);
+      img.removeAttribute('data-photo'); return;
+    }
     const it = item(img.dataset.item); if (!it) return;
     const f = photoFile(it, img.dataset.photo === 'full');
     setImg(img, f); img.removeAttribute('data-photo');
@@ -148,6 +154,7 @@ async function boot() {
 function route() {
   const h = location.hash.replace(/^#\/?/, '');
   if (h.startsWith('item/')) return { name: 'item', id: h.slice(5) };
+  if (h.startsWith('set/')) return { name: 'set', id: h.slice(4) };
   if (h === 'outfits') return { name: 'outfits' };
   if (h === 'considering') return { name: 'considering' };
   if (h === 'settings') return { name: 'settings' };
@@ -168,6 +175,7 @@ function render() {
   if (!cat()) return;
   const r = route();
   if (r.name === 'item' && item(r.id)) return renderItem(item(r.id));
+  if (r.name === 'set' && cat() && ST.liveSets(cat()).some((x) => x.set.id === r.id)) return renderSet(r.id);
   if (r.name === 'outfits') return renderOutfits();
   if (r.name === 'settings') return renderSettings();
   return renderCloset(r.name === 'considering' ? 'considering' : 'closet');
@@ -216,12 +224,50 @@ function ageSectionsHtml(list) {
     '</div>'
   ).join('');
 }
+// Sets view: one card per set. Uses the imported set photo when there is one, otherwise a composite of the piece photos.
+function setMediaHtml(set, pieces, full = false) {
+  if (set.photo) return '<img class="setphoto" alt="" data-photo="set" data-set="' + esc(set.id) + '"' + (full ? ' data-full="1"' : '') + '>';
+  const shown = pieces.slice(0, 4);
+  return '<div class="setcomp n' + shown.length + '">' + shown.map((p) => {
+    const f = photoFile(p, false);
+    return f ? '<img alt="" data-photo="thumb" data-item="' + esc(p.id) + '">' : '<div class="ph"></div>';
+  }).join('') + '</div>';
+}
+const pieceNames = (pieces) => pieces.map((p) => p.name).join(' + ');
+function setCardHtml(x) {
+  return '<button class="pcard setcard" data-openset="' + esc(x.set.id) + '">' +
+    '<div class="pframe setframe">' + setMediaHtml(x.set, x.pieces) + '<span class="badge setbadge">' + x.pieces.length + ' pieces</span></div>' +
+    '<div class="pmeta"><div class="pname">' + esc(x.set.name) + '</div><div class="psub multi">' + esc(pieceNames(x.pieces)) + '</div></div></button>';
+}
+function renderSet(id) {
+  const c = cat(), x = ST.liveSets(c).find((y) => y.set.id === id), set = x.set, owner = ST.setOwner(set);
+  if (owner !== S.who) setWho(owner);
+  app.innerHTML = '<div class="view">' +
+    '<div class="topnav"><button class="iconbtn" id="back" aria-label="Back">' + ICON.back + '</button><span></span></div>' +
+    '<div class="photoHero sethero">' + setMediaHtml(set, x.pieces, true) + '</div>' +
+    '<div class="ititle"><div class="row"><h1>' + esc(set.name) + '</h1></div>' +
+    '<div class="sub">' + (owner === 'elsie' ? 'Elsie · ' : '') + 'Set · ' + x.pieces.length + ' pieces, each kept as its own item</div></div>' +
+    '<div class="section"><h2>Pieces</h2><span>' + x.pieces.length + '</span></div>' +
+    '<div class="plist setpieces">' + x.pieces.map((p) => {
+      const f = photoFile(p, false);
+      const size = Z.sizeText(p);
+      return '<button class="prow setpiece" data-open="' + esc(p.id) + '">' + (f ? '<img alt="" data-photo="thumb" data-item="' + esc(p.id) + '">' : '<span></span>') +
+        '<div><div class="pname">' + esc(p.name) + '</div><div class="pstat">' + esc([C.CATEGORY_LABELS[p.category.value] || 'Check type', size ? 'Size ' + size : ''].filter(Boolean).join(' · ')) + '</div></div><span class="addv">›</span></button>';
+    }).join('') + '</div><div style="height:20px"></div></div>';
+  renderTabs('closet');
+  hydrate();
+  app.onclick = (e) => {
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.id === 'back') { S.cat = 'sets'; return history.length > 1 ? history.back() : go(''); }
+    if (t.dataset.open) return go('item/' + t.dataset.open);
+  };
+}
 function renderCloset(which) {
   const c = cat(), considering = which === 'considering', who = S.who, elsie = who === 'elsie';
   const status = considering ? 'considering' : S.seg;
   const counts = C.counts(c, status, who), all = C.counts(c, 'all', who);
   const own = C.query(c, { status: 'owned', owner: who }).length, con = C.query(c, { status: 'considering', owner: who }).length;
-  if (S.cat !== 'all' && S.cat !== 'check' && !counts[S.cat]) S.cat = 'all';
+  if (S.cat !== 'all' && S.cat !== 'check' && S.cat !== 'sets' && !counts[S.cat]) S.cat = 'all';
   if (S.cat === 'check' && !counts.check) S.cat = 'all';
   const selectedSizes = S.sizeFilters[who] || [];
   const list = C.query(c, { status, category: S.cat, text: S.search, owner: who, sizes: selectedSizes });
@@ -231,13 +277,22 @@ function renderCloset(which) {
     sizeOptions.map((o) => { const on = selectedSizes.includes(o.key); return '<button class="chip' + (on ? ' on' : '') + '" data-sizefilter="' + esc(o.key) + '" aria-pressed="' + on + '">' + esc(o.label) + ' <b>' + o.count + '</b></button>'; }).join('') +
     '</div>';
   const chipScroll = $$('.chips', app).map((el) => el.scrollLeft);
+  const sets = considering ? [] : ST.liveSets(c, who);
+  if (S.cat === 'sets' && (considering || !sets.length)) S.cat = 'all';
+  const showSets = S.cat === 'sets';
   const chips = ['<button class="chip' + (S.cat === 'all' ? ' on' : '') + '" data-cat="all">All <b>' + counts.all + '</b></button>']
+    .concat(sets.length ? ['<button class="chip' + (showSets ? ' on' : '') + '" data-cat="sets">Sets <b>' + sets.length + '</b></button>'] : [])
     .concat(counts.check ? ['<button class="chip warnchip' + (S.cat === 'check' ? ' on' : '') + '" data-cat="check">Check type <b>' + counts.check + '</b></button>'] : [])
     .concat(CATEGORIES.filter((k) => counts[k]).map((k) => '<button class="chip' + (S.cat === k ? ' on' : '') + '" data-cat="' + k + '">' + C.CATEGORY_PLURAL[k] + ' <b>' + counts[k] + '</b></button>'));
   const emptyMsg = !all.all ? (elsie ? '<div class="empty"><h3>Elsie’s closet is empty</h3>Tap <b>Add</b> to add photos of Elsie’s clothes, or use Settings → <b>Import items…</b> with a bundle marked for Elsie.</div>' : '<div class="empty"><h3>Your closet is empty</h3>Tap <b>Add</b> and choose photos of your clothes — original photos are kept intact and sorted by category.</div>')
     : considering && !con ? '<div class="empty"><h3>Nothing here yet</h3>Add pieces you’re thinking about buying. They stay separate from what you own and are marked “Not owned” in outfits.</div>'
     : !list.length ? '<div class="empty">No pieces match.</div>' : '';
-  const bodyHtml = !list.length ? emptyMsg
+  const shownSets = showSets ? sets.filter((x) => !selectedSizes.length || x.pieces.some((p) => Z.matchesSizeFilter(p, who, selectedSizes)))
+    .filter((x) => !S.search.trim() || (x.set.name + ' ' + pieceNames(x.pieces)).toLowerCase().includes(S.search.trim().toLowerCase())) : [];
+  const bodyHtml = showSets ? (shownSets.length
+      ? '<div class="section"><h2>Sets</h2><span>' + shownSets.length + '</span></div><div class="pgrid">' + shownSets.map(setCardHtml).join('') + '</div>'
+      : '<div class="empty">No sets match.</div>')
+    : !list.length ? emptyMsg
     : S.cat === 'all' ? (elsie ? ageSectionsHtml(list) : groupedSectionsHtml(list))
     : '<div class="section"><h2>' + esc(S.cat === 'check' ? 'Check type' : C.CATEGORY_PLURAL[S.cat]) + '</h2><span>' + list.length + '</span></div><div class="pgrid">' + list.map(portraitCardHtml).join('') + '</div>';
   app.innerHTML = '<div class="view">' +
@@ -257,6 +312,7 @@ function renderCloset(which) {
   app.onclick = (e) => {
     const t = e.target.closest('button'); if (!t) return;
     if (t.dataset.open) return go('item/' + t.dataset.open);
+    if (t.dataset.openset) return go('set/' + t.dataset.openset);
     if (t.dataset.who) { setWho(t.dataset.who); return render(); }
     if (t.dataset.seg) { S.seg = t.dataset.seg; return render(); }
     if (t.dataset.cat) { S.cat = t.dataset.cat; return render(); }
@@ -277,6 +333,7 @@ function renderCloset(which) {
 function renderItem(it) {
   const c = it.category, cons = it.status === 'considering';
   const unconf = Array.isArray(it.unconfirmed) && it.unconfirmed.length ? '<div class="sub unconf">Unconfirmed: ' + esc(it.unconfirmed.join(', ')) + '</div>' : '';
+  const inset = ST.setsForItem(cat(), it.id);
   const f = photoFile(it, true);
   const media = f
     ? '<img alt="" data-photo="full" data-item="' + esc(it.id) + '">'
@@ -297,6 +354,7 @@ function renderItem(it) {
     '<div class="panel"><div class="kv"><span>Status</span><div class="seg" style="margin:0;width:210px"><button data-st="owned" class="' + (!cons ? 'on' : '') + '">Owned</button><button data-st="considering" class="' + (cons ? 'on' : '') + '">Considering</button></div></div>' +
     (it.files.original ? '<button class="kv" id="orig" style="width:100%;text-align:left"><span>Original photo</span><span class="addv">View full size ›</span></button>' : '') +
     '</div>' +
+    (inset.length ? '<div class="panel">' + inset.map((st) => '<button class="kv" data-openset="' + esc(st.id) + '" style="width:100%;text-align:left"><span>Part of set</span><span class="addv">' + esc(st.name) + ' ›</span></button>').join('') + '</div>' : '') +
     '<div class="cta"><button class="btn dark" id="tryo">Try in an outfit</button></div>' +
     '<div class="panel">' +
     ['brand', 'size', 'fabric'].map((k) => k === 'size'
@@ -312,6 +370,7 @@ function renderItem(it) {
     if (t.id === 'back') return history.length > 1 ? history.back() : go(cons ? 'considering' : '');
     if (t.id === 'orig') return viewOriginal(it);
     if (t.id === 'more') return moreSheet(it);
+    if (t.dataset.openset) return go('set/' + t.dataset.openset);
     if (t.id === 'editsizes') return sizeSheet(item(it.id) || it);
     if (t.id === 'tryo') { startDraftWith(it); return go('outfits'); }
     if (t.dataset.setcat) return op((cc) => C.editItem(cc, it.id, { category: t.dataset.setcat }, now()), 'Saved as ' + C.CATEGORY_LABELS[t.dataset.setcat]).catch(() => {});
@@ -658,6 +717,22 @@ async function importBundleFiles(list) {
   const b = busySheet('Importing items', 'Reading bundle.json…');
   try {
     const bundle = JSON.parse(await jsonFile.text());
+    if (bundle && bundle.schema === ST.SETS_SCHEMA) {
+      const runSets = ST.createSetsImport({
+        drive: S.drive, layout: S.layout, store: S.store, mode: MODE, now, uuid,
+        sha256: async (f) => sha256Hex(await f.arrayBuffer()),
+        photoThumb: (blob) => Prep.photoThumb(blob),
+      });
+      const res = await runSets(bundle, async (name) => byName.get(name), (txt, frac) => b.set(txt, frac));
+      b.close();
+      const parts = [res.added.length + ' set' + (res.added.length === 1 ? '' : 's') + ' added'];
+      if (res.skipped.length) parts.push(res.skipped.length + ' skipped');
+      if (res.failed.length) parts.push(res.failed.length + ' failed');
+      toast(parts.join(' · '), 6000);
+      S.busy = false;
+      render();
+      return;
+    }
     if (bundle && bundle.schema === PHOTO_UPDATE_SCHEMA) {
       const runUp = createPhotoUpdate({
         drive: S.drive, layout: S.layout, store: S.store, mode: MODE, now, uuid,
@@ -706,7 +781,7 @@ async function renderSettings() {
     '<div class="section"><h2>Import prepared items</h2><span></span></div>' +
     '<div class="plist"><button class="btn light" id="bundleimport">Import items…</button></div>' +
     '<input id="bundlefile" type="file" accept="application/json,.json,image/*" multiple class="hidden">' +
-    '<div class="hint">Select bundle.json together with its photo files to add prepared items with original photos. Duplicates are skipped automatically. A photo-update bundle replaces the shown photos of matching items and keeps the previous photos.</div>' +
+    '<div class="hint">Select bundle.json together with its photo files to add prepared items with original photos. Duplicates are skipped automatically. A photo-update bundle replaces the shown photos of matching items and keeps the previous photos. A sets bundle groups existing pieces into sets without changing the pieces.</div>' +
     '<div class="section"><h2>Removed items</h2><span>' + removed.length + '</span></div>' +
     (removed.length ? '<div class="plist">' + removed.map((it) => '<div class="prow"><img alt="" data-photo="thumb" data-item="' + esc(it.id) + '"><div><div class="pname">' + esc(it.name) + '</div><div class="pstat">' + (C.ownerOf(it) === 'elsie' ? 'Elsie · ' : '') + 'Removed ' + esc(fmtDate(it.removedAt)) + ' · files in “Removed” folder</div></div><button class="btn light small" data-restore="' + esc(it.id) + '">Restore</button></div>').join('') + '</div>' : '<div class="hint">Nothing removed. Removing never deletes — files move to the Drive folder “Removed”, which you can empty yourself.</div>') +
     '<button class="linkbtn" id="clearcache">Clear this device’s photo cache</button>' +

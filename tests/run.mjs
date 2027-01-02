@@ -778,6 +778,80 @@ test('sizes: item page More button uses an existing icon', () => {
 });
 
 
+
+// ---------------- sets v1.0.9 ----------------
+const ST = await import('../js/core/sets.js');
+function setsFixture() {
+  let c = C.emptyCatalog('test', NOW);
+  const rows = [[1, 'elsie', 'elsie-dec31-03'], [2, 'elsie', 'elsie-dec31-04'], [3, 'elsie', 'elsie-dec31-10'], [4, 'romy', 'romy-review-14'], [5, 'romy', 'romy-review-15'], [6, 'elsie', 'elsie-dec31-05']];
+  for (const [n, owner, seedKey] of rows) {
+    c = C.importItem(c, { ...recFor(n, { owner, view: 'original' }), name: 'Piece ' + n, seedKey, category: 'tops' }, NOW).catalog;
+  }
+  return c;
+}
+const bySeed = (c, k) => c.items.find((x) => x.seedKey === k);
+
+test('sets: old catalogs without sets stay valid and unchanged; adding a set never touches items or outfits', () => {
+  const c = setsFixture(), before = JSON.stringify(c);
+  assert.equal('sets' in c, false);
+  assert.equal(C.validateCatalog(c), true);
+  assert.deepEqual(ST.liveSets(c), []);
+  const r = ST.addSet(c, { id: 'setaaaaaa1', seedKey: 'set-linen', name: 'Linen set', owner: 'elsie', itemIds: [bySeed(c, 'elsie-dec31-03').id, bySeed(c, 'elsie-dec31-04').id] }, NOW);
+  assert.equal(JSON.stringify(c), before);
+  assert.equal(JSON.stringify(r.catalog.items), JSON.stringify(c.items));
+  assert.deepEqual(r.catalog.outfits, c.outfits);
+  assert.equal(r.catalog.sets.length, 1);
+  assert.equal(C.validateCatalog(JSON.parse(JSON.stringify(r.catalog))), true);
+  assert.equal(ST.liveSets(r.catalog, 'elsie').length, 1);
+  assert.equal(ST.liveSets(r.catalog, 'romy').length, 0);
+  assert.equal(ST.setsForItem(r.catalog, bySeed(c, 'elsie-dec31-03').id).length, 1);
+});
+
+test('sets: duplicates skipped; mixed owners, unknown pieces and bad sets rejected', () => {
+  const c = setsFixture();
+  const ids = [bySeed(c, 'elsie-dec31-03').id, bySeed(c, 'elsie-dec31-04').id];
+  const one = ST.addSet(c, { id: 'setaaaaaa1', seedKey: 'set-linen', name: 'Linen set', owner: 'elsie', itemIds: ids }, NOW).catalog;
+  assert.equal(ST.addSet(one, { id: 'setaaaaaa2', seedKey: 'set-linen', name: 'Again', owner: 'elsie', itemIds: ids }, NOW).duplicate, true);
+  assert.equal(ST.addSet(one, { id: 'setaaaaaa3', name: 'Same pieces', owner: 'elsie', itemIds: ids.slice().reverse() }, NOW).duplicate, true);
+  assert.throws(() => ST.addSet(c, { id: 'setaaaaaa4', name: 'Mixed', owner: 'elsie', itemIds: [ids[0], bySeed(c, 'romy-review-14').id] }, NOW));
+  assert.throws(() => ST.addSet(c, { id: 'setaaaaaa5', name: 'Unknown', owner: 'elsie', itemIds: [ids[0], 'nosuchitem'] }, NOW));
+  assert.throws(() => ST.addSet(c, { id: 'setaaaaaa6', name: 'One', owner: 'elsie', itemIds: [ids[0]] }, NOW));
+  const removedPiece = C.markRemoved(one, ids[1], NOW).catalog;
+  assert.equal(ST.liveSets(removedPiece, 'elsie').length, 0);
+  assert.equal(removedPiece.sets.length, 1);
+  assert.equal(C.validateCatalog(removedPiece), true);
+});
+
+test('sets: closet-sets-v1 import matches seedKey or item id, uploads optional photo, re-run skips, items unchanged', async () => {
+  const r = rig(); const { store, layout } = await makeQueue(r);
+  await store.apply(() => ({ catalog: setsFixture() }));
+  const itemsBefore = JSON.stringify(store.get().items), outfitsBefore = JSON.stringify(store.get().outfits);
+  const run = ST.createSetsImport({ drive: r.drive, layout, store, mode: 'test', now: () => NOW, uuid: () => crypto.randomUUID().replace(/-/g, ''),
+    sha256: async (f) => sha256Hex(new Uint8Array(await f.arrayBuffer())), photoThumb: async () => new Blob([new Uint8Array(25).fill(5)], { type: 'image/jpeg' }) });
+  const photoFile = photo(77);
+  const bundle = { schema: ST.SETS_SCHEMA, sets: [
+    { seedKey: 'set-daisy', name: 'Daisy set', owner: 'elsie', items: [{ seedKey: 'elsie-dec31-10' }, { seedKey: 'elsie-dec31-03' }], file: 'daisy.jpg' },
+    { seedKey: 'set-pact', name: 'Pact set', owner: 'romy', items: [{ seedKey: 'romy-review-14' }, { itemId: bySeed(store.get(), 'romy-review-15').id }] },
+    { seedKey: 'set-bad', name: 'Wrong owner', owner: 'romy', items: [{ seedKey: 'elsie-dec31-04' }, { seedKey: 'romy-review-14' }] },
+    { seedKey: 'set-missing', name: 'Missing', owner: 'elsie', items: [{ seedKey: 'nope' }, { seedKey: 'elsie-dec31-04' }] },
+  ] };
+  const res = await run(bundle, async (n) => (n === 'daisy.jpg' ? photoFile : null));
+  assert.equal(res.added.length, 2); assert.equal(res.failed.length, 0);
+  assert.deepEqual(res.skipped.map((s) => s.reason), ['elsie-dec31-04 wrong_owner', 'nope not_found']);
+  const daisy = store.get().sets.find((s) => s.seedKey === 'set-daisy');
+  assert.ok(daisy.photo && daisy.photo.original.id && daisy.photo.thumb.id);
+  assert.equal(store.get().sets.find((s) => s.seedKey === 'set-pact').photo, undefined);
+  assert.equal(JSON.stringify(store.get().items), itemsBefore);
+  assert.equal(JSON.stringify(store.get().outfits), outfitsBefore);
+  const again = await run(bundle, async () => photoFile);
+  assert.equal(again.added.length, 0);
+  assert.equal(again.skipped.filter((s) => s.reason === 'already_added').length, 2);
+  assert.equal(store.get().sets.length, 2);
+  assert.equal(C.validateCatalog(store.get()), true);
+  assert.throws(() => ST.validateSetsBundle({ schema: 'closet-import-v1', sets: [] }));
+  assert.equal(r.mock.violations.length, 0);
+});
+
 for (const [name, fn] of tests) {
   try { await fn(); pass++; console.log('ok   ' + name); } catch (e) { failN++; console.log('FAIL ' + name + '\n     ' + (e && e.stack || e).split('\n').slice(0, 4).join('\n     ')); }
 }
